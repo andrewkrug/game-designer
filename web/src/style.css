@@ -70,7 +70,12 @@ a:hover { text-decoration: underline; }
   display: grid; grid-template-columns: 1fr 400px;
   grid-template-rows: 54px 1fr; height: 100vh;
   grid-template-areas: "header header" "chat side";
+  transition: grid-template-columns 250ms ease;
 }
+.layout.chat-collapsed {
+  grid-template-columns: 0 1fr;
+}
+.layout.chat-collapsed .chat { overflow: hidden; opacity: 0; pointer-events: none; }
 .header {
   grid-area: header; display: flex; align-items: center; gap: 14px;
   padding: 0 18px; border-bottom: 1px solid var(--border);
@@ -155,7 +160,7 @@ a:hover { text-decoration: underline; }
   background: linear-gradient(180deg, var(--panel-2), var(--panel));
   align-items: center; box-shadow: var(--shadow);
 }
-.inline-artifact img { width: 72px; height: 72px; image-rendering: pixelated; object-fit: contain; background: #000; border-radius: 6px; border: 1px solid var(--border); }
+.inline-artifact img { width: 72px; height: 72px; image-rendering: pixelated; object-fit: contain; background: repeating-conic-gradient(var(--panel-3) 0% 25%, var(--bg) 0% 50%) 50% / 12px 12px; border-radius: 6px; border: 1px solid var(--border); }
 
 .composer {
   border-top: 1px solid var(--border); padding: 14px 18px;
@@ -180,7 +185,7 @@ a:hover { text-decoration: underline; }
 }
 .sidebar .asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .sidebar .asset { display: flex; flex-direction: column; align-items: stretch; font-size: 11px; color: var(--muted); gap: 4px; }
-.sidebar .asset img { width: 100%; aspect-ratio: 1; image-rendering: pixelated; object-fit: contain; background: #000; border-radius: 6px; border: 1px solid var(--border); transition: border-color 120ms ease; }
+.sidebar .asset img { width: 100%; aspect-ratio: 1; image-rendering: pixelated; object-fit: contain; background: repeating-conic-gradient(var(--panel-3) 0% 25%, var(--bg) 0% 50%) 50% / 12px 12px; border-radius: 6px; border: 1px solid var(--border); transition: border-color 120ms ease; }
 .sidebar .asset:hover img { border-color: var(--accent); }
 .sidebar .asset span { text-align: center; }
 .sidebar .manifest-summary { font-size: 13px; }
@@ -195,8 +200,76 @@ a:hover { text-decoration: underline; }
 .sidebar .char-row b { font-weight: 500; }
 .sidebar .char-row .muted { color: var(--muted); font-size: 11.5px; }
 .sidebar .char-row .grow { flex: 1; }
+.sidebar .play-btn {
+  width: 24px; height: 24px; padding: 0; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; border-radius: 50%; background: var(--panel);
+  border: 1px solid var(--border); color: var(--muted);
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.sidebar .play-btn:hover { color: var(--accent); border-color: var(--accent); }
+.sidebar .play-btn.playing { color: var(--warn); border-color: var(--warn); background: rgba(255,209,102,0.08); }
 .sidebar .level-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .sidebar .level-head h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0; }
+
+/* Inline toggle for the chat pane */
+.toggle-chat {
+  font-size: 12px; padding: 5px 10px; display: inline-flex; align-items: center; gap: 5px;
+}
+.toggle-chat .arrow { display: inline-block; transition: transform 200ms ease; }
+.toggle-chat .arrow.collapsed { transform: rotate(180deg); }
+
+/* Entity card — inline editor for player / enemy / collectible */
+.entity-card {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  margin-bottom: 8px; background: var(--panel-2);
+  transition: border-color 120ms ease;
+}
+.entity-card:hover { border-color: var(--border-2); }
+.entity-card .entity-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 0;
+  cursor: pointer; user-select: none;
+}
+.entity-card .entity-head .sprite-thumb {
+  width: 28px; height: 28px; image-rendering: pixelated; object-fit: contain;
+  background: repeating-conic-gradient(var(--panel-3) 0% 25%, var(--bg) 0% 50%) 50% / 8px 8px;
+  border-radius: 4px; border: 1px solid var(--border); flex-shrink: 0;
+}
+.entity-card .entity-head .entity-name { font-weight: 500; font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-card .entity-head .entity-role { font-size: 11px; color: var(--muted); }
+.entity-card .entity-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.entity-card .entity-fields label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; display: block; margin-bottom: 2px; }
+.entity-card .entity-fields input { font-size: 12px; padding: 4px 7px; }
+.entity-card .behavior-section { margin-top: 8px; }
+.entity-card .behavior-section label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; display: block; margin-bottom: 4px; }
+.entity-card .behavior-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.entity-card .behavior-fields input { font-size: 12px; padding: 4px 7px; }
+
+/* Activity card — inline editor */
+.activity-card {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  margin-bottom: 8px; background: var(--panel-2);
+  transition: border-color 120ms ease;
+}
+.activity-card:hover { border-color: var(--border-2); }
+.activity-card .activity-head {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; user-select: none;
+}
+.activity-card .activity-head .type-badge {
+  font-size: 10px; padding: 2px 8px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--border);
+  color: var(--accent); text-transform: uppercase; letter-spacing: 0.06em; flex-shrink: 0;
+}
+.activity-card .activity-head .activity-title { font-weight: 500; font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-card .activity-fields { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.activity-card .activity-fields label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; display: block; margin-bottom: 2px; }
+.activity-card .activity-fields input,
+.activity-card .activity-fields textarea { font-size: 12px; padding: 5px 7px; }
+.activity-card .options-list { display: flex; flex-direction: column; gap: 4px; }
+.activity-card .option-row { display: flex; align-items: center; gap: 6px; }
+.activity-card .option-row input[type="text"] { flex: 1; }
+.activity-card .option-row input[type="radio"] { width: auto; flex-shrink: 0; accent-color: var(--ok); }
 
 /* Editable level card */
 .level-card {

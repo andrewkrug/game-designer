@@ -9,6 +9,7 @@ import GameLibrary from './components/GameLibrary.vue';
 
 const chat = useChat();
 const previewOpen = ref(false);
+const chatCollapsed = ref(false);
 // Show the library landing until the creator picks a game or says skip.
 const showLibrary = ref(true);
 onMounted(() => chat.connect());
@@ -21,7 +22,7 @@ async function saveToLibrary() {
 
 <template>
   <GameLibrary v-if="showLibrary" @opened="showLibrary = false" />
-  <div v-else class="layout">
+  <div v-else class="layout" :class="{ 'chat-collapsed': chatCollapsed }">
     <div class="header">
       <span class="logo">G</span>
       <span class="title">
@@ -39,6 +40,10 @@ async function saveToLibrary() {
         <span class="dot"></span>
         {{ chat.error ? chat.error : chat.busy ? 'thinking…' : chat.connected ? 'connected' : 'connecting…' }}
       </span>
+      <button class="toggle-chat" @click="chatCollapsed = !chatCollapsed" :title="chatCollapsed ? 'Show chat' : 'Hide chat'">
+        <span class="arrow" :class="{ collapsed: chatCollapsed }">&#x25C0;</span>
+        {{ chatCollapsed ? 'Chat' : 'Hide Chat' }}
+      </button>
       <button @click="showLibrary = true" title="Back to library">Library</button>
       <button @click="saveToLibrary" :disabled="!chat.manifest" title="Snapshot current game into library">
         Save

@@ -1,10 +1,34 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { useChat } from '../stores/chat';
 import MetaEditor from './MetaEditor.vue';
 import RefinePopover from './RefinePopover.vue';
 import LevelCard from './LevelCard.vue';
+import EntityCard from './EntityCard.vue';
+import ActivityCard from './ActivityCard.vue';
 import IcmPanel from './IcmPanel.vue';
 const chat = useChat();
+
+const playingAudio = ref<string | null>(null);
+let currentAudio: HTMLAudioElement | null = null;
+
+function toggleAudio(assetKey: string, filename: string) {
+  if (playingAudio.value === assetKey) {
+    currentAudio?.pause();
+    currentAudio = null;
+    playingAudio.value = null;
+    return;
+  }
+  currentAudio?.pause();
+  currentAudio = new Audio(`/game-assets/${filename}`);
+  currentAudio.volume = 0.5;
+  playingAudio.value = assetKey;
+  currentAudio.play();
+  currentAudio.addEventListener('ended', () => {
+    if (playingAudio.value === assetKey) playingAudio.value = null;
+    currentAudio = null;
+  });
+}
 </script>
 
 <template>
@@ -25,24 +49,9 @@ const chat = useChat();
     </section>
     <section v-if="chat.manifest">
       <h3>Characters</h3>
-      <div class="char-row" v-if="chat.manifest.player">
-        <b>{{ chat.manifest.player.id }}</b>
-        <span class="muted">· player</span>
-        <span class="grow"></span>
-        <RefinePopover label="the player sprite" :subject="`the player '${chat.manifest.player.id}' sprite '${chat.manifest.player.sprite}'`" />
-      </div>
-      <div class="char-row" v-for="e in chat.manifest.enemies" :key="e.id">
-        <b>{{ e.id }}</b>
-        <span class="muted">· enemy</span>
-        <span class="grow"></span>
-        <RefinePopover label="this enemy" :subject="`the enemy '${e.id}'`" />
-      </div>
-      <div class="char-row" v-for="e in chat.manifest.collectibles" :key="e.id">
-        <b>{{ e.id }}</b>
-        <span class="muted">· pickup</span>
-        <span class="grow"></span>
-        <RefinePopover label="this pickup" :subject="`the collectible '${e.id}'`" />
-      </div>
+      <EntityCard v-if="chat.manifest.player" :entity="chat.manifest.player" role="player" />
+      <EntityCard v-for="e in chat.manifest.enemies" :key="e.id" :entity="e" role="enemy" />
+      <EntityCard v-for="e in chat.manifest.collectibles" :key="e.id" :entity="e" role="collectible" />
     </section>
     <section v-if="chat.artifacts.length">
       <h3>Sprites</h3>
@@ -63,20 +72,37 @@ const chat = useChat();
     <section v-if="chat.manifest?.sfx">
       <h3>Sound effects</h3>
       <div v-for="[k, v] in Object.entries(chat.manifest.sfx).filter(([, v]) => !!v)" :key="k" class="char-row">
+        <button
+          v-if="chat.manifest.assets.audio[v as string]"
+          class="play-btn"
+          :class="{ playing: playingAudio === v }"
+          @click="toggleAudio(v as string, chat.manifest!.assets.audio[v as string])"
+          :title="playingAudio === v ? 'Stop' : 'Play'"
+        >{{ playingAudio === v ? '&#9632;' : '&#9654;' }}</button>
         <b>{{ k }}</b>
         <span class="muted">· {{ v }}</span>
         <span class="grow"></span>
         <RefinePopover label="this sound effect" :subject="`the sfx '${k}' (${v})`" />
       </div>
     </section>
+    <section v-if="chat.manifest && Object.keys(chat.manifest.assets.audio).length">
+      <h3>Audio tracks</h3>
+      <div v-for="[k, v] in Object.entries(chat.manifest.assets.audio)" :key="k" class="char-row">
+        <button
+          class="play-btn"
+          :class="{ playing: playingAudio === k }"
+          @click="toggleAudio(k, v)"
+          :title="playingAudio === k ? 'Stop' : 'Play'"
+        >{{ playingAudio === k ? '&#9632;' : '&#9654;' }}</button>
+        <b>{{ k }}</b>
+        <span class="muted">· {{ v }}</span>
+        <span class="grow"></span>
+        <RefinePopover label="this audio" :subject="`the audio track '${k}' (${v})`" />
+      </div>
+    </section>
     <section v-if="chat.manifest && chat.manifest.activities.length">
       <h3>Activities</h3>
-      <div class="char-row" v-for="a in chat.manifest.activities" :key="a.id">
-        <b>{{ a.id }}</b>
-        <span class="muted">· {{ a.kind?.type || a.kind?.mode || '' }}</span>
-        <span class="grow"></span>
-        <RefinePopover label="this activity" :subject="`activity '${a.id}' (${a.title})`" />
-      </div>
+      <ActivityCard v-for="a in chat.manifest.activities" :key="a.id" :activity="a" />
     </section>
     <section v-if="!chat.manifest">
       <h3>Preview</h3>

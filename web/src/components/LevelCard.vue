@@ -4,6 +4,7 @@ import type { Level } from '../types';
 import { useChat } from '../stores/chat';
 import { useToasts } from '../stores/toasts';
 import RefinePopover from './RefinePopover.vue';
+import ExpandableTextarea from './ExpandableTextarea.vue';
 
 const props = defineProps<{ level: Level; index: number }>();
 const chat = useChat();
@@ -102,7 +103,13 @@ function onTilesBlur() {
     <div v-if="bgUrl" class="level-art"><img :src="bgUrl" :alt="level.background_image ?? ''" /></div>
 
     <label style="font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;">Load screen caption</label>
-    <textarea rows="2" v-model="caption" @blur="onCaptionBlur" placeholder="Optional briefing shown before the level starts…" style="font-size:12.5px;margin-top:4px;"></textarea>
+    <ExpandableTextarea
+      v-model="caption"
+      @commit="onCaptionBlur"
+      placeholder="Optional briefing shown before the level starts…"
+      :rows="2"
+      label="Load Screen Caption"
+    />
 
     <div class="load-screen-badge">
       timing:
@@ -121,7 +128,14 @@ function onTilesBlur() {
     </div>
 
     <label style="font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-top:6px;display:block;">Tile map</label>
-    <textarea class="tilemap" rows="8" v-model="tiles" @blur="onTilesBlur" spellcheck="false"></textarea>
+    <ExpandableTextarea
+      v-model="tiles"
+      @commit="onTilesBlur"
+      :rows="8"
+      label="Tile Map"
+      mono
+      placeholder="Tile map rows..."
+    />
     <div v-if="saving && dirtyField" class="saving">saving {{ dirtyField }}…</div>
   </div>
 </template>

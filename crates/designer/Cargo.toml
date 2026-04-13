@@ -32,5 +32,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 axum = { version = "0.8", features = ["ws", "macros"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
 include_dir = "0.7"
+gethostname = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 mime_guess = "2"
 tokio-stream = "0.1"
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
+opentelemetry-datadog = { workspace = true }
+tracing-opentelemetry = { workspace = true }

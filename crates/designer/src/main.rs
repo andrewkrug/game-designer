@@ -1,6 +1,6 @@
 #![recursion_limit = "512"]
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -111,20 +111,21 @@ enum Command {
     },
 }
 
-/// Resolve ANTHROPIC_API_KEY from (1) env var, (2) ~/.config/game-designer.toml.
-fn resolve_api_key() -> Result<String> {
-    if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
-        if !k.is_empty() {
-            return Ok(k);
-        }
-    }
-    // Check both XDG-style ~/.config (consistent with the two MCP servers)
-    // and the macOS default ~/Library/Application Support.
-    #[derive(serde::Deserialize)]
-    struct Cfg {
-        anthropic_api_key: String,
-    }
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir"))?;
+/// Full config file shape for `~/.config/game-designer.toml`.
+#[derive(serde::Deserialize, Default)]
+struct AppConfig {
+    #[serde(default)]
+    anthropic_api_key: String,
+    #[serde(default)]
+    datadog: Option<serve::DatadogConfig>,
+}
+
+/// Load the config file (returns default if missing).
+fn load_config() -> AppConfig {
+    let home = match dirs::home_dir() {
+        Some(h) => h,
+        None => return AppConfig::default(),
+    };
     let candidates = [
         home.join(".config").join("game-designer.toml"),
         dirs::config_dir()
@@ -133,26 +134,316 @@ fn resolve_api_key() -> Result<String> {
     ];
     for p in &candidates {
         if p.exists() {
-            let txt = std::fs::read_to_string(p)?;
-            let cfg: Cfg =
-                toml::from_str(&txt).with_context(|| format!("parse {}", p.display()))?;
-            return Ok(cfg.anthropic_api_key);
+            if let Ok(txt) = std::fs::read_to_string(p) {
+                if let Ok(cfg) = toml::from_str(&txt) {
+                    return cfg;
+                }
+            }
         }
     }
-    anyhow::bail!(
-        "ANTHROPIC_API_KEY not set and no config at {:?}",
-        candidates
-    )
+    AppConfig::default()
+}
+
+/// Resolve ANTHROPIC_API_KEY from (1) env var, (2) config file.
+fn resolve_api_key() -> Result<String> {
+    if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
+        if !k.is_empty() {
+            return Ok(k);
+        }
+    }
+    let cfg = load_config();
+    if !cfg.anthropic_api_key.is_empty() {
+        return Ok(cfg.anthropic_api_key);
+    }
+    anyhow::bail!("ANTHROPIC_API_KEY not set and no config at ~/.config/game-designer.toml")
+}
+
+/// Set up tracing with optional Datadog APM export. When DD config is
+/// present, traces are sent to the local Datadog Agent (localhost:8126)
+/// and logs are forwarded to the Datadog HTTP Logs API.
+fn init_tracing(cfg: &AppConfig) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,game_designer=debug".into());
+    let fmt_layer = tracing_subscriber::fmt::layer().compact();
+
+    if let Some(dd) = &cfg.datadog {
+        if !dd.api_key.is_empty() {
+            // Datadog APM exporter — ships traces to the DD Agent at
+            // localhost:8126 (default). Falls back gracefully if the
+            // agent isn't running.
+            match opentelemetry_datadog::new_pipeline()
+                .with_service_name(&dd.service)
+                .with_agent_endpoint("http://localhost:8126")
+                .install_batch(opentelemetry_sdk::runtime::Tokio)
+            {
+                Ok(tracer) => {
+                    let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+                    let dd_log_layer = DatadogLogLayer::new(
+                        dd.api_key.clone(),
+                        dd.site.clone(),
+                        dd.service.clone(),
+                        dd.env.clone(),
+                    );
+                    tracing_subscriber::registry()
+                        .with(env_filter)
+                        .with(fmt_layer)
+                        .with(dd_log_layer)
+                        .with(otel_layer)
+                        .init();
+                    tracing::info!("datadog APM tracer + log forwarder installed");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[dd] APM tracer setup failed (no DD Agent?): {e} — logs only");
+                }
+            };
+
+            // APM failed but we can still ship logs.
+            let dd_log_layer = DatadogLogLayer::new(
+                dd.api_key.clone(),
+                dd.site.clone(),
+                dd.service.clone(),
+                dd.env.clone(),
+            );
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(fmt_layer)
+                .with(dd_log_layer)
+                .init();
+            return;
+        }
+    }
+
+    // Fallback: plain fmt subscriber, no Datadog.
+    tracing_subscriber::registry()
+        .with(env_filter)
+        .with(fmt_layer)
+        .init();
+}
+
+/// A `tracing` layer that buffers log events and ships them to Datadog's
+/// HTTP Logs API in batches. Emits structured JSON with Datadog-standard
+/// attribute names so logs are parsed, faceted, and correlated automatically.
+struct DatadogLogLayer {
+    tx: std::sync::mpsc::SyncSender<String>,
+    service: String,
+    env: String,
+    hostname: String,
+}
+
+impl DatadogLogLayer {
+    fn new(api_key: String, site: String, service: String, env: String) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(512);
+        let endpoint = format!("https://http-intake.logs.{site}/api/v2/logs");
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("dd log rt");
+            rt.block_on(async move {
+                let client = reqwest::Client::new();
+                let mut batch: Vec<String> = Vec::new();
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                        Ok(msg) => batch.push(msg),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    while let Ok(msg) = rx.try_recv() {
+                        batch.push(msg);
+                        if batch.len() >= 50 {
+                            break;
+                        }
+                    }
+                    if batch.is_empty() {
+                        continue;
+                    }
+                    let body = format!(
+                        "[{}]",
+                        batch.drain(..).collect::<Vec<_>>().join(",")
+                    );
+                    let _ = client
+                        .post(&endpoint)
+                        .header("DD-API-KEY", &api_key)
+                        .header("Content-Type", "application/json")
+                        .body(body)
+                        .send()
+                        .await;
+                }
+            });
+        });
+        let hostname = gethostname::gethostname()
+            .to_string_lossy()
+            .to_string();
+        Self { tx, service, env, hostname }
+    }
+}
+
+/// Map tracing levels to Datadog's standard status values.
+fn dd_status(level: &tracing::Level) -> &'static str {
+    match *level {
+        tracing::Level::ERROR => "error",
+        tracing::Level::WARN => "warn",
+        tracing::Level::INFO => "info",
+        tracing::Level::DEBUG => "debug",
+        tracing::Level::TRACE => "trace",
+    }
+}
+
+impl<S> tracing_subscriber::Layer<S> for DatadogLogLayer
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let meta = event.metadata();
+
+        // Collect all fields into a structured map + extract message.
+        let mut visitor = StructuredVisitor::default();
+        event.record(&mut visitor);
+
+        // Walk the span scope to capture parent context.
+        let mut span_names: Vec<String> = Vec::new();
+        let mut span_attrs = serde_json::Map::new();
+        if let Some(scope) = ctx.event_scope(event) {
+            for span in scope {
+                span_names.push(span.name().to_string());
+                let exts = span.extensions();
+                if let Some(fields) = exts.get::<SpanFields>() {
+                    for (k, v) in &fields.0 {
+                        span_attrs.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+
+        let mut log = serde_json::json!({
+            // Datadog standard attributes
+            "message": visitor.message,
+            "status": dd_status(meta.level()),
+            "ddsource": "rust",
+            "service": self.service,
+            "hostname": self.hostname,
+            "ddtags": format!("env:{},version:0.1.0", self.env),
+
+            // Logger info — enables faceting by module/target in DD
+            "logger": {
+                "name": meta.target(),
+                "thread_name": std::thread::current().name().unwrap_or("unknown"),
+            },
+
+            // Source location for click-to-code in DD
+            "caller": format!(
+                "{}:{}",
+                meta.file().unwrap_or("unknown"),
+                meta.line().unwrap_or(0),
+            ),
+        });
+
+        // Merge structured fields as top-level attributes so DD auto-facets them.
+        if let serde_json::Value::Object(ref mut map) = log {
+            for (k, v) in visitor.fields {
+                map.insert(k, v);
+            }
+            if !span_names.is_empty() {
+                map.insert("span.name".into(), span_names.join(" > ").into());
+            }
+            if !span_attrs.is_empty() {
+                map.insert("span".into(), serde_json::Value::Object(span_attrs));
+            }
+        }
+
+        let _ = self.tx.try_send(log.to_string());
+    }
+
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if let Some(span) = ctx.span(id) {
+            let mut visitor = StructuredVisitor::default();
+            attrs.record(&mut visitor);
+            span.extensions_mut().insert(SpanFields(visitor.fields));
+        }
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if let Some(span) = ctx.span(id) {
+            let mut visitor = StructuredVisitor::default();
+            values.record(&mut visitor);
+            let mut exts = span.extensions_mut();
+            if let Some(fields) = exts.get_mut::<SpanFields>() {
+                fields.0.extend(visitor.fields);
+            } else {
+                exts.insert(SpanFields(visitor.fields));
+            }
+        }
+    }
+}
+
+/// Stored on each span to carry structured fields into child events.
+struct SpanFields(Vec<(String, serde_json::Value)>);
+
+/// Visitor that extracts the message and all other fields as typed JSON values.
+#[derive(Default)]
+struct StructuredVisitor {
+    message: String,
+    fields: Vec<(String, serde_json::Value)>,
+}
+
+impl tracing::field::Visit for StructuredVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_string();
+        } else {
+            self.fields
+                .push((field.name().to_string(), serde_json::Value::String(value.to_string())));
+        }
+    }
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let s = format!("{value:?}");
+        if field.name() == "message" {
+            self.message = s;
+        } else {
+            self.fields
+                .push((field.name().to_string(), serde_json::Value::String(s)));
+        }
+    }
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.fields
+            .push((field.name().to_string(), serde_json::json!(value)));
+    }
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.fields
+            .push((field.name().to_string(), serde_json::json!(value)));
+    }
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.fields
+            .push((field.name().to_string(), serde_json::json!(value)));
+    }
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.fields
+            .push((field.name().to_string(), serde_json::json!(value)));
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,game_designer=debug".into()),
-        )
-        .init();
+    let cfg = load_config();
+    init_tracing(&cfg);
 
     let args = Args::parse();
 
@@ -182,6 +473,7 @@ async fn main() -> Result<()> {
         }
         Some(Command::Serve { port, no_open }) => {
             let api_key = resolve_api_key()?;
+            let dd = load_config().datadog;
             serve::serve(serve::ServeConfig {
                 api_key,
                 sprite_bin: args.sprite_bin.clone(),
@@ -191,6 +483,7 @@ async fn main() -> Result<()> {
                 open_chrome: !no_open,
                 thinking_budget: args.thinking_budget,
                 max_iterations: args.max_iterations,
+                datadog: dd,
             })
             .await?;
             return Ok(());

@@ -14,8 +14,12 @@
 
 use anyhow::{Context, Result};
 use game_manifest::GameManifest;
+use include_dir::{Dir, include_dir};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// The pre-built "Battle Sandwich" demo game, embedded at compile time.
+static BATTLE_DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../web/.battle-dist");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryEntry {
@@ -208,6 +212,64 @@ pub fn load_messages<T: serde::de::DeserializeOwned>(slug: &str) -> Result<Vec<T
         }
     }
     Ok(out)
+}
+
+/// Seed the "battle-sandwich" demo game into the library when no games exist
+/// yet, so the Game Library view is never empty on first launch.
+pub fn seed_demo_if_empty() -> Result<()> {
+    let root = root()?;
+    let has_games = std::fs::read_dir(&root)?.flatten().any(|e| {
+        e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+            && !e.file_name().to_string_lossy().starts_with('.')
+            && !e.file_name().to_string_lossy().starts_with('_')
+    });
+    if has_games {
+        return Ok(());
+    }
+
+    let slug = "battle-sandwich";
+    let dir = game_dir(slug)?;
+    std::fs::create_dir_all(&dir)?;
+    extract_embedded(&BATTLE_DIST, &dir)?;
+
+    // Write meta.json so the card shows a proper timestamp.
+    let meta = serde_json::json!({
+        "slug": slug,
+        "title": "Battle Sandwich",
+        "version": "0.2.0",
+        "updated_at": chrono::Utc::now().to_rfc3339(),
+    });
+    std::fs::write(dir.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
+
+    // Use the bistro rooftop background as box art so the card has a cover
+    // image without requiring the sprite MCP at seed time.
+    let cover_src = dir.join("assets").join("bistro_roof_bg.png");
+    if cover_src.exists() {
+        let _ = std::fs::copy(&cover_src, dir.join("box_art.png"));
+    }
+
+    tracing::info!("seeded demo game '{slug}' into library");
+    Ok(())
+}
+
+/// Recursively extract an embedded `include_dir` tree to disk.
+fn extract_embedded(dir: &Dir<'_>, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for file in dir.files() {
+        let name = file
+            .path()
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("bad embedded path"))?;
+        std::fs::write(dst.join(name), file.contents())?;
+    }
+    for sub in dir.dirs() {
+        let name = sub
+            .path()
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("bad embedded dir"))?;
+        extract_embedded(sub, &dst.join(name))?;
+    }
+    Ok(())
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<()> {

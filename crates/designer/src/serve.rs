@@ -34,6 +34,7 @@ struct AppState {
     out_dir: PathBuf,
     /// Single-shot: have we sent the opening greeting turn yet?
     greeted: Arc<std::sync::atomic::AtomicBool>,
+    datadog: Option<DatadogConfig>,
 }
 
 struct SessionState {
@@ -46,6 +47,28 @@ struct SessionState {
     _music: Option<&'static mcp_client::MusicClient>,
 }
 
+/// Browser-safe Datadog config read from `~/.config/game-designer.toml`.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct DatadogConfig {
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub app_key: String,
+    #[serde(default)]
+    pub client_token: String,
+    #[serde(default)]
+    pub application_id: String,
+    #[serde(default = "default_dd_site")]
+    pub site: String,
+    #[serde(default = "default_dd_service")]
+    pub service: String,
+    #[serde(default = "default_dd_env")]
+    pub env: String,
+}
+fn default_dd_site() -> String { "datadoghq.com".into() }
+fn default_dd_service() -> String { "game-designer".into() }
+fn default_dd_env() -> String { "dev".into() }
+
 pub struct ServeConfig {
     pub api_key: String,
     pub sprite_bin: String,
@@ -55,9 +78,16 @@ pub struct ServeConfig {
     pub open_chrome: bool,
     pub thinking_budget: u32,
     pub max_iterations: u32,
+    pub datadog: Option<DatadogConfig>,
 }
 
 pub async fn serve(cfg: ServeConfig) -> Result<()> {
+    // Seed the demo game into the library on first launch so the Game
+    // Library view is never empty out of the box.
+    if let Err(e) = crate::library::seed_demo_if_empty() {
+        tracing::warn!("library seed: {e:#}");
+    }
+
     let asset_dir = cfg.out_dir.join("assets");
     std::fs::create_dir_all(&asset_dir)?;
 
@@ -96,6 +126,7 @@ pub async fn serve(cfg: ServeConfig) -> Result<()> {
         })),
         out_dir: cfg.out_dir.clone(),
         greeted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        datadog: cfg.datadog.clone(),
     };
 
     let app = Router::new()
@@ -109,6 +140,7 @@ pub async fn serve(cfg: ServeConfig) -> Result<()> {
         .route("/api/activity/{id}", post(post_activity_patch))
         .route("/api/icm", get(get_icm))
         .route("/api/icm/forget", post(post_icm_forget))
+        .route("/api/dd-config", get(get_dd_config))
         .route("/api/library", get(get_library))
         .route("/api/library/save", post(post_library_save))
         .route("/api/library/open", post(post_library_open))
@@ -342,6 +374,21 @@ async fn post_build(State(s): State<AppState>, _h: HeaderMap) -> impl IntoRespon
     match builder::assemble(&s.out_dir, m) {
         Ok(_) => axum::Json(json!({ "ok": true, "out": s.out_dir })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Return browser-safe Datadog config (client_token + application_id only, never api_key).
+async fn get_dd_config(State(s): State<AppState>) -> impl IntoResponse {
+    match &s.datadog {
+        Some(dd) if !dd.client_token.is_empty() => axum::Json(json!({
+            "clientToken": dd.client_token,
+            "applicationId": dd.application_id,
+            "site": dd.site,
+            "service": dd.service,
+            "env": dd.env,
+        }))
+        .into_response(),
+        _ => axum::Json(json!({ "enabled": false })).into_response(),
     }
 }
 

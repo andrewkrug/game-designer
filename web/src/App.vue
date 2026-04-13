@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { useChat } from './stores/chat';
+import ChatPane from './components/ChatPane.vue';
+import Sidebar from './components/Sidebar.vue';
+import PreviewOverlay from './components/PreviewOverlay.vue';
+import Toasts from './components/Toasts.vue';
+import GameLibrary from './components/GameLibrary.vue';
+
+const chat = useChat();
+const previewOpen = ref(false);
+// Show the library landing until the creator picks a game or says skip.
+const showLibrary = ref(true);
+onMounted(() => chat.connect());
+
+async function saveToLibrary() {
+  const res = await fetch('/api/library/save', { method: 'POST' });
+  if (res.ok) showLibrary.value = true;
+}
+</script>
+
+<template>
+  <GameLibrary v-if="showLibrary" @opened="showLibrary = false" />
+  <div v-else class="layout">
+    <div class="header">
+      <span class="logo">G</span>
+      <span class="title">
+        Game Designer
+        <span v-if="chat.manifest" class="game-name">
+          {{ chat.manifest.name || chat.manifest.title || 'untitled' }}
+          <span class="version">v{{ chat.manifest.version || '0.1.0' }}</span>
+        </span>
+      </span>
+      <span class="spacer"></span>
+      <span
+        class="status"
+        :class="chat.error ? 'err' : chat.busy ? 'busy' : chat.connected ? 'ok' : ''"
+      >
+        <span class="dot"></span>
+        {{ chat.error ? chat.error : chat.busy ? 'thinking…' : chat.connected ? 'connected' : 'connecting…' }}
+      </span>
+      <button @click="showLibrary = true" title="Back to library">Library</button>
+      <button @click="saveToLibrary" :disabled="!chat.manifest" title="Snapshot current game into library">
+        Save
+      </button>
+      <button :disabled="!chat.built" @click="previewOpen = true" title="Preview the built game">
+        Preview
+      </button>
+      <button
+        class="primary"
+        :disabled="!chat.manifest || chat.busy"
+        @click="chat.build()"
+      >
+        Build dist/
+      </button>
+    </div>
+    <ChatPane />
+    <Sidebar />
+    <PreviewOverlay :open="previewOpen" :built="chat.built" @close="previewOpen = false" />
+    <Toasts />
+  </div>
+</template>

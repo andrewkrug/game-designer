@@ -1,0 +1,21 @@
+repos:
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: rustfmt
+        # Use bash -c so we can source ~/.cargo/env first — pre-commit
+        # runs with a scrubbed PATH that doesn't include ~/.cargo/bin.
+        entry: bash -c 'source "$HOME/.cargo/env" 2>/dev/null || true; exec cargo fmt --all -- --check'
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+  - repo: https://github.com/trufflesecurity/trufflehog
+    rev: v3.88.0
+    hooks:
+      - id: trufflehog
+        name: TruffleHog secret scan
+        entry: trufflehog filesystem --no-update --fail --exclude-paths=.trufflehog-exclude .
+        language: system
+        pass_filenames: false
+        always_run: true

@@ -1,0 +1,1739 @@
+//! 2D side-scroller runtime. Loads `manifest.json` + assets at startup and
+//! plays the first level.
+//!
+//! Coordinate system: world pixels. Camera scrolls horizontally, pinned
+//! vertically to the tile grid. Y+ is down.
+
+use game_manifest::{
+    Activity, ActivityKind, Behavior, Entity, GameManifest, Level, LoadTiming, QuestLogEntry,
+    SeeTarget,
+};
+use macroquad::audio::{
+    PlaySoundParams, Sound, load_sound, play_sound, play_sound_once, stop_sound,
+};
+use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+// ============================================================================
+// Keybindings — creator/player-remappable controls. Keyboard today, gamepad
+// (JOWUA multi-device controller + any standard HID pad via the browser
+// Gamepad API on WASM, gilrs on native) queued for step B.
+// ============================================================================
+
+/// Named gameplay actions. Stable ids so bindings persist across updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    MoveLeft,
+    MoveRight,
+    Jump,
+    Interact,
+    QuestLog,
+    Pause,
+    OpenBindings,
+    ToggleHelp,
+    ToggleMusic,
+    ToggleSfx,
+}
+
+impl Action {
+    const ALL: &'static [Action] = &[
+        Action::MoveLeft,
+        Action::MoveRight,
+        Action::Jump,
+        Action::Interact,
+        Action::QuestLog,
+        Action::Pause,
+        Action::OpenBindings,
+        Action::ToggleHelp,
+        Action::ToggleMusic,
+        Action::ToggleSfx,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Action::MoveLeft => "Move left",
+            Action::MoveRight => "Move right",
+            Action::Jump => "Jump",
+            Action::Interact => "Interact",
+            Action::QuestLog => "Quest log",
+            Action::Pause => "Pause",
+            Action::OpenBindings => "Rebind keys",
+            Action::ToggleHelp => "Show/hide help",
+            Action::ToggleMusic => "Mute/unmute music",
+            Action::ToggleSfx => "Mute/unmute sound effects",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Bindings {
+    map: HashMap<Action, Vec<u32>>, // KeyCode is serialized as its u32 discriminant
+}
+
+impl Bindings {
+    fn default_kb() -> Self {
+        use KeyCode::*;
+        let mut m = HashMap::new();
+        m.insert(Action::MoveLeft, vec![Left as u32, A as u32]);
+        m.insert(Action::MoveRight, vec![Right as u32, D as u32]);
+        m.insert(Action::Jump, vec![Space as u32, Up as u32, W as u32]);
+        m.insert(Action::Interact, vec![E as u32, Enter as u32]);
+        m.insert(Action::QuestLog, vec![Q as u32, L as u32]);
+        m.insert(Action::Pause, vec![Escape as u32, P as u32]);
+        m.insert(Action::OpenBindings, vec![K as u32]);
+        m.insert(Action::ToggleHelp, vec![Slash as u32, F1 as u32]);
+        m.insert(Action::ToggleMusic, vec![M as u32]);
+        m.insert(Action::ToggleSfx, vec![N as u32]);
+        Self { map: m }
+    }
+    fn codes(&self, a: Action) -> Vec<KeyCode> {
+        self.map
+            .get(&a)
+            .map(|v| v.iter().copied().filter_map(keycode_from_u32).collect())
+            .unwrap_or_default()
+    }
+    fn is_down(&self, a: Action) -> bool {
+        self.codes(a).into_iter().any(is_key_down)
+    }
+    fn is_pressed(&self, a: Action) -> bool {
+        self.codes(a).into_iter().any(is_key_pressed)
+    }
+    fn set(&mut self, a: Action, keys: Vec<KeyCode>) {
+        self.map
+            .insert(a, keys.into_iter().map(|k| k as u32).collect());
+    }
+    fn pretty(&self, a: Action) -> String {
+        let ks = self.codes(a);
+        if ks.is_empty() {
+            return "—".into();
+        }
+        ks.iter().map(keycode_label).collect::<Vec<_>>().join(" / ")
+    }
+}
+
+fn keycode_from_u32(n: u32) -> Option<KeyCode> {
+    // KeyCode is repr(u16) in miniquad, but transmuting via u32 discriminant
+    // is reliable enough for persistence. We round-trip via a match of the
+    // common set so unknown values become None.
+    use KeyCode::*;
+    let k = [
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        Key0,
+        Key1,
+        Key2,
+        Key3,
+        Key4,
+        Key5,
+        Key6,
+        Key7,
+        Key8,
+        Key9,
+        Space,
+        Enter,
+        Escape,
+        Tab,
+        Backspace,
+        LeftShift,
+        RightShift,
+        LeftControl,
+        RightControl,
+        LeftAlt,
+        RightAlt,
+        LeftSuper,
+        RightSuper,
+        Left,
+        Right,
+        Up,
+        Down,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        Comma,
+        Period,
+        Slash,
+        Semicolon,
+        Apostrophe,
+        LeftBracket,
+        RightBracket,
+        Backslash,
+        Minus,
+        Equal,
+        GraveAccent,
+    ];
+    k.into_iter().find(|c| *c as u32 == n)
+}
+
+fn keycode_label(k: &KeyCode) -> String {
+    format!("{:?}", k)
+}
+
+fn load_bindings() -> Bindings {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Read from localStorage via macroquad's storage crate if available,
+        // else fall back to defaults.
+        // (Persist write happens on every edit in the remap overlay.)
+        // We don't have a great JS round-trip at this layer without more
+        // plumbing; return defaults so WASM always boots.
+        return Bindings::default_kb();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(p) = bindings_path() {
+            if let Ok(s) = std::fs::read_to_string(&p) {
+                if let Ok(b) = serde_json::from_str::<Bindings>(&s) {
+                    return b;
+                }
+            }
+        }
+        Bindings::default_kb()
+    }
+}
+
+fn save_bindings(b: &Bindings) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(p) = bindings_path() {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(s) = serde_json::to_string_pretty(b) {
+                let _ = std::fs::write(&p, s);
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = b; /* TODO: localStorage via sapp_js_eval */
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bindings_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config/game-designer/bindings.json"))
+}
+
+const VIEW_W: f32 = 800.0;
+const VIEW_H: f32 = 480.0;
+
+/// Open a URL. Native: shells out to `/usr/bin/open`. WASM: we can't
+/// synchronously call `window.open` without a user gesture/JS bridge, so
+/// we just log the URL and the host page can handle it via the broader
+/// runtime integration (future enhancement). No unresolved imports → no
+/// destabilizing the wasm module like the old `sapp_js_eval` approach did.
+fn open_url(url: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        macroquad::logging::info!("See activity URL (open manually): {}", url);
+        let _ = url;
+    }
+}
+
+/// Phases of a play session. Transitions are driven by gameplay events
+/// (reaching exit, dying) and load-screen timing.
+enum Phase {
+    /// Pre-level: show the level's load screen for `timing`.
+    LoadScreen {
+        level_idx: usize,
+        started: f64,
+        assets_ready: bool,
+    },
+    /// Active gameplay on a level.
+    Playing { level_idx: usize },
+    /// Held briefly after clearing a level.
+    LevelComplete { level_idx: usize, started: f64 },
+    /// Terminal success.
+    MissionComplete { started: f64 },
+    /// Terminal failure — auto-restarts after a hold.
+    GameOver { started: f64 },
+}
+
+/// All audio decoded once at startup. `music_tracks[key]` is a long loop;
+/// `sfx[event_name]` is a one-shot.
+struct AudioBank {
+    music: HashMap<String, Sound>,
+    sfx: HashMap<String, Sound>,
+    /// Asset key currently playing as music, so we don't thrash the track.
+    now_playing: Option<String>,
+    music_enabled: bool,
+    sfx_enabled: bool,
+}
+
+impl AudioBank {
+    fn toggle_music(&mut self) {
+        self.music_enabled = !self.music_enabled;
+        if !self.music_enabled {
+            if let Some(k) = &self.now_playing {
+                if let Some(s) = self.music.get(k) {
+                    stop_sound(s);
+                }
+            }
+        } else if let Some(k) = self.now_playing.clone() {
+            if let Some(s) = self.music.get(&k) {
+                play_sound(
+                    s,
+                    PlaySoundParams {
+                        looped: true,
+                        volume: 0.6,
+                    },
+                );
+            }
+        }
+    }
+    fn toggle_sfx(&mut self) {
+        self.sfx_enabled = !self.sfx_enabled;
+    }
+}
+
+impl AudioBank {
+    async fn load(m: &GameManifest) -> Self {
+        let mut music = HashMap::new();
+        let mut sfx = HashMap::new();
+        // The SFX slots in `manifest.sfx.*` are each an asset key; collect
+        // those names into a set for the "treat this audio key as sfx"
+        // classifier. Everything else loads as music.
+        let sfx_keys: std::collections::HashSet<&str> = [
+            m.sfx.mission_complete.as_deref(),
+            m.sfx.level_complete.as_deref(),
+            m.sfx.game_over.as_deref(),
+            m.sfx.player_hurt.as_deref(),
+            m.sfx.pickup.as_deref(),
+            m.sfx.jump.as_deref(),
+            m.sfx.enemy_defeat.as_deref(),
+            m.sfx.activity_correct.as_deref(),
+            m.sfx.activity_wrong.as_deref(),
+            m.sfx.ui_confirm.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        for (key, path) in &m.assets.audio {
+            let full = format!("assets/{path}");
+            match load_sound(&full).await {
+                Ok(s) => {
+                    if sfx_keys.contains(key.as_str()) {
+                        sfx.insert(key.clone(), s);
+                    } else {
+                        music.insert(key.clone(), s);
+                    }
+                }
+                Err(e) => warn!("load audio {key} ({full}): {e}"),
+            }
+        }
+        Self {
+            music,
+            sfx,
+            now_playing: None,
+            music_enabled: true,
+            sfx_enabled: true,
+        }
+    }
+
+    fn play_sfx(&self, m: &GameManifest, slot: SfxSlot) {
+        if !self.sfx_enabled {
+            return;
+        }
+        let key = slot.key(&m.sfx);
+        let Some(k) = key else { return };
+        if let Some(sound) = self.sfx.get(k) {
+            play_sound_once(sound);
+        }
+    }
+
+    fn play_music(&mut self, key: &str) {
+        if self.now_playing.as_deref() == Some(key) {
+            return;
+        }
+        if let Some(old) = &self.now_playing {
+            if let Some(s) = self.music.get(old) {
+                stop_sound(s);
+            }
+        }
+        self.now_playing = Some(key.to_string());
+        if self.music_enabled {
+            if let Some(s) = self.music.get(key) {
+                play_sound(
+                    s,
+                    PlaySoundParams {
+                        looped: true,
+                        volume: 0.6,
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SfxSlot {
+    MissionComplete,
+    LevelComplete,
+    GameOver,
+    PlayerHurt,
+    Pickup,
+    Jump,
+    EnemyDefeat,
+    ActivityCorrect,
+    ActivityWrong,
+    UiConfirm,
+}
+impl SfxSlot {
+    fn key<'a>(&self, s: &'a game_manifest::SoundEffects) -> Option<&'a str> {
+        match self {
+            Self::MissionComplete => s.mission_complete.as_deref(),
+            Self::LevelComplete => s.level_complete.as_deref(),
+            Self::GameOver => s.game_over.as_deref(),
+            Self::PlayerHurt => s.player_hurt.as_deref(),
+            Self::Pickup => s.pickup.as_deref(),
+            Self::Jump => s.jump.as_deref(),
+            Self::EnemyDefeat => s.enemy_defeat.as_deref(),
+            Self::ActivityCorrect => s.activity_correct.as_deref(),
+            Self::ActivityWrong => s.activity_wrong.as_deref(),
+            Self::UiConfirm => s.ui_confirm.as_deref(),
+        }
+    }
+}
+
+/// Pick the level's music key (level.music > world.music) and resolve it
+/// through `assets.audio`.
+fn level_music_key<'a>(m: &'a GameManifest, l: &'a Level) -> Option<&'a str> {
+    let k = l.music.as_deref().unwrap_or(&m.world.music);
+    if m.assets.audio.contains_key(k) {
+        Some(k)
+    } else {
+        None
+    }
+}
+
+fn level_bg_color(m: &GameManifest, l: &Level) -> Color {
+    let hex = l
+        .background_color
+        .as_deref()
+        .unwrap_or(&m.world.background_color);
+    parse_hex(hex).unwrap_or(BLACK)
+}
+
+pub async fn run() {
+    let manifest = load_manifest().await.expect("load manifest.json");
+    // Load assets lazily on a background-ish schedule. Audio loading can
+    // panic on wasm when the decoder stalls; we tolerate it and continue.
+    let sprites = load_sprites(&manifest).await;
+    let mut audio = AudioBank::load(&manifest).await;
+    let mut bindings = load_bindings();
+    let mut help_visible = false;
+    // Remap UI: None = off; Some(action) = capture next key press for `action`.
+    let mut capturing: Option<Action> = None;
+
+    let tile = manifest.world.tile_size as f32;
+    assert!(!manifest.mission.levels.is_empty(), "mission has no levels");
+
+    let mut phase = Phase::LoadScreen {
+        level_idx: 0,
+        started: get_time(),
+        assets_ready: true, // we preload everything above
+    };
+    let mut state = GameState::new(&manifest, &manifest.mission.levels[0], tile);
+
+    loop {
+        let dt = get_frame_time().min(1.0 / 30.0);
+
+        // Global UI toggles take precedence over phase input so you can
+        // always open help / remap mid-play.
+        if bindings.is_pressed(Action::ToggleHelp) {
+            help_visible = !help_visible;
+        }
+        if bindings.is_pressed(Action::ToggleMusic) {
+            audio.toggle_music();
+        }
+        if bindings.is_pressed(Action::ToggleSfx) {
+            audio.toggle_sfx();
+        }
+        if bindings.is_pressed(Action::OpenBindings) {
+            capturing = capturing.or(Some(Action::ALL[0]));
+        }
+
+        if let Some(action) = capturing {
+            // Bindings overlay owns input until the creator finishes.
+            draw_bindings_overlay(&bindings, action);
+            if is_key_pressed(KeyCode::Escape) {
+                capturing = None;
+                save_bindings(&bindings);
+            } else if is_key_pressed(KeyCode::R) && is_key_down(KeyCode::LeftShift) {
+                // Shift+R → reset everything to defaults (the plain R case
+                // falls through to normal rebind so R itself stays bindable).
+                bindings = Bindings::default_kb();
+                save_bindings(&bindings);
+            } else if is_key_pressed(KeyCode::Tab) {
+                // Cycle to next action.
+                let i = Action::ALL.iter().position(|a| *a == action).unwrap_or(0);
+                capturing = Some(Action::ALL[(i + 1) % Action::ALL.len()]);
+            } else {
+                // Any other single keypress rebinds this action.
+                for k in captureable_keys() {
+                    if is_key_pressed(k) {
+                        bindings.set(action, vec![k]);
+                        save_bindings(&bindings);
+                        // Advance to next action after a successful rebind.
+                        let i = Action::ALL.iter().position(|a| *a == action).unwrap_or(0);
+                        capturing = Some(Action::ALL[(i + 1) % Action::ALL.len()]);
+                        break;
+                    }
+                }
+            }
+            next_frame().await;
+            continue;
+        }
+
+        match &mut phase {
+            Phase::LoadScreen {
+                level_idx,
+                started,
+                assets_ready,
+            } => {
+                let level = &manifest.mission.levels[*level_idx];
+                let elapsed = (get_time() - *started) as f32;
+                let timing = &level.load_screen.timing;
+                let advance = match timing {
+                    LoadTiming::Realtime { min_seconds } => {
+                        *assets_ready && elapsed >= *min_seconds
+                    }
+                    LoadTiming::Fixed { duration_seconds } => elapsed >= *duration_seconds,
+                };
+                // Player can press Space/Enter to skip Fixed, or to advance
+                // Realtime past min_seconds, but only on Fixed do we honor
+                // min 0.4s so we don't auto-skip on an accidental keypress.
+                let pressed = is_key_pressed(KeyCode::Enter)
+                    || is_key_pressed(KeyCode::Space)
+                    || is_mouse_button_pressed(MouseButton::Left);
+                let skippable = elapsed >= 0.4;
+                draw_load_screen(level, &sprites, elapsed, timing);
+                if advance || (pressed && skippable) {
+                    if let Some(k) = level_music_key(&manifest, level) {
+                        audio.play_music(k);
+                    }
+                    state = GameState::new(&manifest, level, tile);
+                    phase = Phase::Playing {
+                        level_idx: *level_idx,
+                    };
+                }
+            }
+            Phase::Playing { level_idx } => {
+                let level = &manifest.mission.levels[*level_idx];
+                let bg = level_bg_color(&manifest, level);
+                let bg_img = level
+                    .background_image
+                    .as_deref()
+                    .and_then(|k| sprites.get(k));
+                let result = update(&mut state, &manifest, level, dt, tile, &audio, &bindings);
+                draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
+                match result {
+                    TickOutcome::Continue => {}
+                    TickOutcome::LevelCleared => {
+                        audio.play_sfx(&manifest, SfxSlot::LevelComplete);
+                        phase = Phase::LevelComplete {
+                            level_idx: *level_idx,
+                            started: get_time(),
+                        };
+                    }
+                    TickOutcome::PlayerDied => {
+                        audio.play_sfx(&manifest, SfxSlot::GameOver);
+                        phase = Phase::GameOver {
+                            started: get_time(),
+                        };
+                    }
+                }
+            }
+            Phase::LevelComplete { level_idx, started } => {
+                let level = &manifest.mission.levels[*level_idx];
+                let bg = level_bg_color(&manifest, level);
+                // Keep the gameplay frame as a backdrop, dim it.
+                let bg_img = level
+                    .background_image
+                    .as_deref()
+                    .and_then(|k| sprites.get(k));
+                draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
+                let sub = if level.title.is_empty() {
+                    level.id.clone()
+                } else {
+                    level.title.clone()
+                };
+                draw_overlay_banner("LEVEL CLEAR", &sub, GREEN);
+                if (get_time() - *started) > 2.2 {
+                    let next = *level_idx + 1;
+                    if next < manifest.mission.levels.len() {
+                        phase = Phase::LoadScreen {
+                            level_idx: next,
+                            started: get_time(),
+                            assets_ready: true,
+                        };
+                    } else {
+                        audio.play_sfx(&manifest, SfxSlot::MissionComplete);
+                        phase = Phase::MissionComplete {
+                            started: get_time(),
+                        };
+                    }
+                }
+            }
+            Phase::MissionComplete { started } => {
+                clear_background(Color::new(0.05, 0.08, 0.12, 1.0));
+                draw_overlay_banner("MISSION COMPLETE", &manifest.mission.title, GOLD);
+                draw_centered_text(
+                    &format!("score {}", state.score),
+                    VIEW_H * 0.5 + 50.0,
+                    24.0,
+                    WHITE,
+                );
+                if is_key_pressed(KeyCode::Enter) && (get_time() - *started) > 1.0 {
+                    phase = Phase::LoadScreen {
+                        level_idx: 0,
+                        started: get_time(),
+                        assets_ready: true,
+                    };
+                }
+            }
+            Phase::GameOver { started } => {
+                clear_background(Color::new(0.10, 0.04, 0.04, 1.0));
+                draw_overlay_banner("GAME OVER", "press enter to retry", RED);
+                if is_key_pressed(KeyCode::Enter) && (get_time() - *started) > 0.8 {
+                    phase = Phase::LoadScreen {
+                        level_idx: 0,
+                        started: get_time(),
+                        assets_ready: true,
+                    };
+                }
+            }
+        }
+        if help_visible {
+            draw_help_overlay(&bindings, &audio);
+        }
+        next_frame().await;
+    }
+}
+
+/// Candidate keys the remap capture listens for.
+fn captureable_keys() -> impl Iterator<Item = KeyCode> {
+    use KeyCode::*;
+    [
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        Key0,
+        Key1,
+        Key2,
+        Key3,
+        Key4,
+        Key5,
+        Key6,
+        Key7,
+        Key8,
+        Key9,
+        Space,
+        Enter,
+        LeftShift,
+        RightShift,
+        LeftControl,
+        RightControl,
+        LeftAlt,
+        RightAlt,
+        Left,
+        Right,
+        Up,
+        Down,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        Comma,
+        Period,
+        Slash,
+        Semicolon,
+        Apostrophe,
+    ]
+    .into_iter()
+}
+
+fn draw_help_overlay(b: &Bindings, audio: &AudioBank) {
+    // Corner cheat-sheet — non-blocking, low-alpha.
+    set_default_camera();
+    let mut lines: Vec<String> = Action::ALL
+        .iter()
+        .map(|a| format!("{:<18} {}", a.label(), b.pretty(*a)))
+        .collect();
+    lines.push(String::new());
+    lines.push(format!(
+        "music {}   ·   sfx {}",
+        if audio.music_enabled { "ON " } else { "OFF" },
+        if audio.sfx_enabled { "ON " } else { "OFF" },
+    ));
+    let w = 360.0;
+    let h = (lines.len() as f32) * 18.0 + 26.0;
+    let (x, y) = (VIEW_W - w - 10.0, 10.0);
+    draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.75));
+    draw_rectangle_lines(x, y, w, h, 2.0, Color::new(1.0, 1.0, 1.0, 0.4));
+    draw_text(
+        "controls ( / or F1 to toggle )",
+        x + 10.0,
+        y + 18.0,
+        14.0,
+        YELLOW,
+    );
+    for (i, l) in lines.iter().enumerate() {
+        draw_text(l, x + 10.0, y + 38.0 + (i as f32) * 18.0, 14.0, WHITE);
+    }
+}
+
+fn draw_bindings_overlay(b: &Bindings, active: Action) {
+    set_default_camera();
+    clear_background(Color::new(0.03, 0.04, 0.07, 1.0));
+    draw_centered_text("REBIND KEYS", 60.0, 36.0, YELLOW);
+    draw_centered_text(
+        "press any key to bind the highlighted action · Tab next · Shift+R reset · Esc done",
+        92.0,
+        16.0,
+        Color::new(1.0, 1.0, 1.0, 0.7),
+    );
+    let start_y = 140.0;
+    for (i, a) in Action::ALL.iter().enumerate() {
+        let y = start_y + (i as f32) * 34.0;
+        let is_active = *a == active;
+        let bg = if is_active {
+            Color::new(0.30, 0.40, 0.70, 0.5)
+        } else {
+            Color::new(0.10, 0.12, 0.18, 1.0)
+        };
+        draw_rectangle(120.0, y - 22.0, VIEW_W - 240.0, 28.0, bg);
+        if is_active {
+            draw_rectangle_lines(120.0, y - 22.0, VIEW_W - 240.0, 28.0, 2.0, YELLOW);
+        }
+        draw_text(a.label(), 140.0, y, 18.0, WHITE);
+        let right = format!("[ {} ]", b.pretty(*a));
+        let d = measure_text(&right, None, 18, 1.0);
+        draw_text(
+            &right,
+            VIEW_W - 140.0 - d.width,
+            y,
+            18.0,
+            Color::new(0.8, 0.9, 1.0, 1.0),
+        );
+    }
+}
+
+fn draw_load_screen(
+    level: &Level,
+    sprites: &HashMap<String, Texture2D>,
+    elapsed: f32,
+    timing: &LoadTiming,
+) {
+    // Letterbox background.
+    clear_background(BLACK);
+    if let Some(key) = level.load_screen.image.as_deref()
+        && let Some(tex) = sprites.get(key)
+    {
+        let (tw, th) = (tex.width(), tex.height());
+        let scale = (VIEW_W / tw).max(VIEW_H / th);
+        let dw = tw * scale;
+        let dh = th * scale;
+        draw_texture_ex(
+            tex,
+            (VIEW_W - dw) * 0.5,
+            (VIEW_H - dh) * 0.5,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(dw, dh)),
+                ..Default::default()
+            },
+        );
+        // Dim overlay for text legibility.
+        draw_rectangle(0.0, 0.0, VIEW_W, VIEW_H, Color::new(0.0, 0.0, 0.0, 0.45));
+    }
+    // Title + caption card.
+    let title = if level.title.is_empty() {
+        level.id.clone()
+    } else {
+        level.title.clone()
+    };
+    draw_centered_text(&title.to_uppercase(), VIEW_H * 0.35, 40.0, WHITE);
+    wrap_centered(
+        &level.load_screen.caption,
+        VIEW_H * 0.55,
+        VIEW_W - 160.0,
+        20.0,
+    );
+    // Timing badge / hint at bottom.
+    let hint = match timing {
+        LoadTiming::Fixed { duration_seconds } => {
+            let remaining = (*duration_seconds - elapsed).max(0.0);
+            format!("starting in {remaining:.1}s   ·   press enter to skip")
+        }
+        LoadTiming::Realtime { min_seconds } => {
+            if elapsed < *min_seconds {
+                let remaining = (*min_seconds - elapsed).max(0.0);
+                format!("loading · {remaining:.1}s remaining")
+            } else {
+                "press enter to begin".to_string()
+            }
+        }
+    };
+    draw_centered_text(&hint, VIEW_H - 48.0, 18.0, Color::new(1.0, 1.0, 1.0, 0.7));
+}
+
+fn draw_overlay_banner(top: &str, sub: &str, top_color: Color) {
+    draw_rectangle(0.0, 0.0, VIEW_W, VIEW_H, Color::new(0.0, 0.0, 0.0, 0.55));
+    draw_centered_text(top, VIEW_H * 0.42, 48.0, top_color);
+    draw_centered_text(sub, VIEW_H * 0.55, 22.0, WHITE);
+}
+
+fn draw_centered_text(text: &str, y: f32, size: f32, color: Color) {
+    let dim = measure_text(text, None, size as u16, 1.0);
+    draw_text(text, (VIEW_W - dim.width) * 0.5, y, size, color);
+}
+
+fn wrap_centered(text: &str, y_top: f32, max_w: f32, size: f32) {
+    let approx = size * 0.55;
+    let max_chars = ((max_w / approx) as usize).max(1);
+    let mut line = String::new();
+    let mut cy = y_top;
+    for word in text.split_whitespace() {
+        if line.len() + word.len() + 1 > max_chars {
+            draw_centered_text(&line, cy, size, Color::new(1.0, 1.0, 1.0, 0.9));
+            cy += size + 4.0;
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        draw_centered_text(&line, cy, size, Color::new(1.0, 1.0, 1.0, 0.9));
+    }
+}
+
+/// Result of a single update() tick — what the phase machine should do next.
+enum TickOutcome {
+    Continue,
+    LevelCleared,
+    PlayerDied,
+}
+
+async fn load_manifest() -> Result<GameManifest, String> {
+    let bytes = load_file("manifest.json")
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+async fn load_sprites(m: &GameManifest) -> HashMap<String, Texture2D> {
+    let mut out = HashMap::new();
+    // Yield to the event loop between textures so macroquad's
+    // thread-local RefCell (context) never holds a borrow across frames.
+    for (key, path) in &m.assets.sprites {
+        let full = format!("assets/{path}");
+        match load_texture(&full).await {
+            Ok(tex) => {
+                // Insert the same Texture2D under three names — it's an
+                // internally-Rc'd handle, so cloning is cheap and doesn't
+                // re-enter the texture context the way set_filter does.
+                let stem = std::path::Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                out.insert(key.clone(), tex.clone());
+                out.insert(path.clone(), tex.clone());
+                if let Some(s) = stem {
+                    out.insert(s, tex);
+                }
+            }
+            Err(e) => warn!("load sprite {key} ({full}): {e}"),
+        }
+        // Tick the runtime so any pending GL callbacks drain.
+        next_frame().await;
+    }
+    out
+}
+
+fn parse_hex(s: &str) -> Option<Color> {
+    let s = s.trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
+    Some(Color::new(r, g, b, 1.0))
+}
+
+#[derive(Clone)]
+#[allow(dead_code)]
+struct Actor {
+    id: String,
+    sprite: String,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    w: f32,
+    h: f32,
+    behavior: Behavior,
+    hp: i32,
+    anchor_x: f32, // patrol origin
+    alive: bool,
+}
+
+impl Actor {
+    fn from_entity(e: &Entity, x: f32, y: f32) -> Self {
+        Self {
+            id: e.id.clone(),
+            sprite: e.sprite.clone(),
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            w: e.width,
+            h: e.height,
+            behavior: e.behavior.clone(),
+            hp: e.hp.max(1),
+            anchor_x: x,
+            alive: true,
+        }
+    }
+}
+
+struct GameState {
+    player: Actor,
+    enemies: Vec<Actor>,
+    pickups: Vec<Actor>,
+    triggers: Vec<Actor>,
+    camera_x: f32,
+    score: i32,
+    on_ground: bool,
+    /// Set when the player is inside a trigger and can press E.
+    nearby_activity: Option<String>,
+    overlay: Overlay,
+    quest_log: Vec<QuestLogEntry>,
+    show_quest_log: bool,
+    completed_activities: std::collections::HashSet<String>,
+}
+
+/// UI overlay state — only one overlay is active at a time.
+#[derive(Default)]
+enum Overlay {
+    #[default]
+    None,
+    Learn {
+        title: String,
+        body: String,
+    },
+    SeeImage {
+        title: String,
+        image_key: String,
+        caption: String,
+    },
+    Ask {
+        title: String,
+        question: String,
+        options: Vec<String>,
+        correct: usize,
+        explanation: String,
+        reward: i32,
+        answered: Option<usize>,
+        activity_id: String,
+    },
+    QuestAdded {
+        title: String,
+        description: String,
+    },
+    AnswerFeedback {
+        correct: bool,
+        explanation: String,
+    },
+}
+
+impl GameState {
+    fn new(m: &GameManifest, level: &Level, tile: f32) -> Self {
+        let [px, py] = level.player_start;
+        let player = Actor::from_entity(&m.player, px as f32 * tile, py as f32 * tile);
+
+        // Spawn enemies & pickups from level.spawns, using manifest's enemy/pickup catalog.
+        let catalog: HashMap<&str, &Entity> = m
+            .enemies
+            .iter()
+            .chain(m.collectibles.iter())
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let mut enemies = Vec::new();
+        let mut pickups = Vec::new();
+        let mut triggers = Vec::new();
+        for s in &level.spawns {
+            let Some(e) = catalog.get(s.entity.as_str()) else {
+                continue;
+            };
+            let actor = Actor::from_entity(e, s.x as f32 * tile, s.y as f32 * tile);
+            match e.behavior {
+                Behavior::Pickup { .. } => pickups.push(actor),
+                Behavior::ActivityTrigger { .. } => triggers.push(actor),
+                _ => enemies.push(actor),
+            }
+        }
+
+        Self {
+            player,
+            enemies,
+            pickups,
+            triggers,
+            camera_x: 0.0,
+            score: 0,
+            on_ground: false,
+            nearby_activity: None,
+            overlay: Overlay::None,
+            quest_log: Vec::new(),
+            show_quest_log: false,
+            completed_activities: Default::default(),
+        }
+    }
+}
+
+fn find_activity<'a>(m: &'a GameManifest, id: &str) -> Option<&'a Activity> {
+    m.activities.iter().find(|a| a.id == id)
+}
+
+fn tile_at(level: &Level, tx: i32, ty: i32) -> char {
+    if tx < 0 || ty < 0 || ty as usize >= level.tiles.len() {
+        return '.';
+    }
+    let row = &level.tiles[ty as usize];
+    row.chars().nth(tx as usize).unwrap_or('.')
+}
+
+fn is_solid(c: char) -> bool {
+    matches!(c, '#' | '=')
+}
+fn is_hazard_tile(c: char) -> bool {
+    c == '^'
+}
+
+fn update(
+    s: &mut GameState,
+    m: &GameManifest,
+    level: &Level,
+    dt: f32,
+    tile: f32,
+    audio: &AudioBank,
+    b: &Bindings,
+) -> TickOutcome {
+    // If an overlay is active, it owns input — game world pauses.
+    if !matches!(s.overlay, Overlay::None) {
+        update_overlay(s, m, audio);
+        return TickOutcome::Continue;
+    }
+    if b.is_pressed(Action::QuestLog) {
+        s.show_quest_log = !s.show_quest_log;
+    }
+
+    // --- Player input + physics ---
+    let (jump_v, move_v) = match s.player.behavior {
+        Behavior::Player {
+            jump_velocity,
+            move_speed,
+        } => (jump_velocity, move_speed),
+        _ => (520.0, 220.0),
+    };
+    let mut ax = 0.0;
+    if b.is_down(Action::MoveLeft) {
+        ax -= 1.0;
+    }
+    if b.is_down(Action::MoveRight) {
+        ax += 1.0;
+    }
+    s.player.vx = ax * move_v;
+    if b.is_pressed(Action::Jump) && s.on_ground {
+        s.player.vy = -jump_v;
+        s.on_ground = false;
+        audio.play_sfx(m, SfxSlot::Jump);
+    }
+    s.player.vy += m.world.gravity * dt;
+
+    move_and_collide(&mut s.player, level, tile, &mut s.on_ground);
+
+    // --- Enemies ---
+    for e in &mut s.enemies {
+        match e.behavior.clone() {
+            Behavior::Patrol { speed, range } => {
+                if e.vx == 0.0 {
+                    e.vx = speed;
+                }
+                if (e.x - e.anchor_x).abs() > range {
+                    e.vx = -e.vx;
+                }
+                e.vy += m.world.gravity * dt;
+                let mut grounded = false;
+                move_and_collide(e, level, tile, &mut grounded);
+            }
+            Behavior::Chase { speed, aggro_range } => {
+                let dx = s.player.x - e.x;
+                if dx.abs() < aggro_range {
+                    e.vx = speed * dx.signum();
+                } else {
+                    e.vx = 0.0;
+                }
+                e.vy += m.world.gravity * dt;
+                let mut g = false;
+                move_and_collide(e, level, tile, &mut g);
+            }
+            _ => {}
+        }
+    }
+
+    // --- Pickup collisions ---
+    let p = &s.player;
+    let mut picked_any = false;
+    s.pickups.retain(|pk| {
+        if !pk.alive {
+            return false;
+        }
+        let hit = aabb(p.x, p.y, p.w, p.h, pk.x, pk.y, pk.w, pk.h);
+        if hit {
+            if let Behavior::Pickup { score } = pk.behavior {
+                // SAFETY: `s` is borrowed immutably for p here; score update
+                // deferred outside closure via the picked_any flag.
+                let _ = score;
+            }
+            picked_any = true;
+            false
+        } else {
+            true
+        }
+    });
+    if picked_any {
+        audio.play_sfx(m, SfxSlot::Pickup);
+    }
+
+    // --- Enemy / hazard collisions ---
+    let (px, py, pw, ph, pvy) = (s.player.x, s.player.y, s.player.w, s.player.h, s.player.vy);
+    let mut got_hurt = false;
+    let mut stomped_enemy = false;
+    for e in &mut s.enemies {
+        if !e.alive {
+            continue;
+        }
+        if aabb(px, py, pw, ph, e.x, e.y, e.w, e.h) {
+            if pvy > 0.0 && py + ph - 8.0 < e.y {
+                e.alive = false;
+                stomped_enemy = true;
+            } else {
+                s.player.hp = s.player.hp.saturating_sub(1);
+                s.player.vx = -s.player.vx.signum() * 200.0;
+                s.player.vy = -300.0;
+                got_hurt = true;
+            }
+        }
+    }
+    s.enemies.retain(|e| e.alive);
+    if got_hurt {
+        audio.play_sfx(m, SfxSlot::PlayerHurt);
+    }
+    if stomped_enemy {
+        s.player.vy = -350.0;
+        audio.play_sfx(m, SfxSlot::EnemyDefeat);
+    }
+    // Hazard tiles under player feet.
+    let ft = ((px + pw * 0.5) / tile) as i32;
+    let fy = ((py + ph - 1.0) / tile) as i32;
+    if is_hazard_tile(tile_at(level, ft, fy)) {
+        s.player.hp = 0;
+    }
+
+    // --- Death check ---
+    if s.player.hp <= 0 {
+        return TickOutcome::PlayerDied;
+    }
+
+    // --- Level-exit check ---
+    let pcx_exit = ((s.player.x + s.player.w * 0.5) / tile) as u32;
+    let pcy_exit = ((s.player.y + s.player.h * 0.5) / tile) as u32;
+    if pcx_exit.abs_diff(level.exit[0]) <= 1 && pcy_exit.abs_diff(level.exit[1]) <= 1 {
+        return TickOutcome::LevelCleared;
+    }
+
+    // --- Activity triggers ---
+    s.nearby_activity = None;
+    let px2 = s.player.x;
+    let py2 = s.player.y;
+    let pw2 = s.player.w;
+    let ph2 = s.player.h;
+    for t in &s.triggers {
+        if aabb(px2, py2, pw2, ph2, t.x, t.y, t.w, t.h) {
+            if let Behavior::ActivityTrigger { activity } = &t.behavior {
+                s.nearby_activity = Some(activity.clone());
+            }
+        }
+    }
+    if b.is_pressed(Action::Interact) {
+        if let Some(aid) = s.nearby_activity.clone() {
+            if let Some(act) = find_activity(m, &aid) {
+                trigger_activity(s, act);
+                audio.play_sfx(m, SfxSlot::UiConfirm);
+            }
+        }
+    }
+
+    // --- Quest completion (Do) ---
+    let pcx = ((s.player.x + s.player.w * 0.5) / tile) as u32;
+    let pcy = ((s.player.y + s.player.h * 0.5) / tile) as u32;
+    for q in s.quest_log.iter_mut() {
+        if q.completed || q.target_level != level.id {
+            continue;
+        }
+        let [tx, ty] = q.target;
+        if tx.abs_diff(pcx) <= 1 && ty.abs_diff(pcy) <= 1 {
+            q.completed = true;
+            // Reward score looked up from the original activity.
+            if let Some(a) = find_activity(m, &q.activity_id) {
+                if let ActivityKind::Do { reward_score, .. } = &a.kind {
+                    s.score += reward_score;
+                }
+            }
+        }
+    }
+
+    // --- Camera ---
+    let target = s.player.x - VIEW_W * 0.4;
+    s.camera_x += (target - s.camera_x) * (dt * 6.0).min(1.0);
+    s.camera_x = s
+        .camera_x
+        .max(0.0)
+        .min((level.width as f32 * tile - VIEW_W).max(0.0));
+
+    TickOutcome::Continue
+}
+
+fn aabb(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> bool {
+    ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+}
+
+fn trigger_activity(s: &mut GameState, act: &Activity) {
+    match &act.kind {
+        ActivityKind::Learn { body } => {
+            s.overlay = Overlay::Learn {
+                title: act.title.clone(),
+                body: body.clone(),
+            };
+        }
+        ActivityKind::See(target) => match target {
+            SeeTarget::Url { url, caption: _ } => {
+                open_url(url);
+                s.completed_activities.insert(act.id.clone());
+            }
+            SeeTarget::Image { image, caption } => {
+                s.overlay = Overlay::SeeImage {
+                    title: act.title.clone(),
+                    image_key: image.clone(),
+                    caption: caption.clone(),
+                };
+                s.completed_activities.insert(act.id.clone());
+            }
+        },
+        ActivityKind::Do {
+            description,
+            target_level,
+            target,
+            ..
+        } => {
+            let already = s.quest_log.iter().any(|q| q.activity_id == act.id);
+            if !already {
+                s.quest_log.push(QuestLogEntry {
+                    activity_id: act.id.clone(),
+                    description: description.clone(),
+                    target_level: target_level.clone(),
+                    target: *target,
+                    completed: false,
+                });
+                s.overlay = Overlay::QuestAdded {
+                    title: act.title.clone(),
+                    description: description.clone(),
+                };
+            }
+        }
+        ActivityKind::Ask {
+            question,
+            options,
+            correct,
+            explanation,
+            reward_score,
+        } => {
+            s.overlay = Overlay::Ask {
+                title: act.title.clone(),
+                question: question.clone(),
+                options: options.clone(),
+                correct: *correct,
+                explanation: explanation.clone(),
+                reward: *reward_score,
+                answered: None,
+                activity_id: act.id.clone(),
+            };
+        }
+    }
+}
+
+fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &AudioBank) {
+    match &mut s.overlay {
+        Overlay::Learn { .. } | Overlay::QuestAdded { .. } | Overlay::SeeImage { .. } => {
+            if is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::Escape)
+                || is_key_pressed(KeyCode::E)
+                || is_key_pressed(KeyCode::Space)
+            {
+                s.overlay = Overlay::None;
+            }
+        }
+        Overlay::AnswerFeedback { .. } => {
+            if is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::Escape)
+                || is_key_pressed(KeyCode::E)
+                || is_key_pressed(KeyCode::Space)
+            {
+                s.overlay = Overlay::None;
+            }
+        }
+        Overlay::Ask {
+            options,
+            correct,
+            explanation,
+            reward,
+            answered,
+            activity_id,
+            ..
+        } => {
+            if answered.is_some() {
+                return;
+            } // waiting; click happens below via number keys
+            let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
+            for (i, k) in keys.iter().enumerate() {
+                if i < options.len() && is_key_pressed(*k) {
+                    *answered = Some(i);
+                    let is_correct = i == *correct;
+                    if is_correct {
+                        s.score += *reward;
+                        s.completed_activities.insert(activity_id.clone());
+                    }
+                    audio.play_sfx(
+                        m,
+                        if is_correct {
+                            SfxSlot::ActivityCorrect
+                        } else {
+                            SfxSlot::ActivityWrong
+                        },
+                    );
+                    let explanation = explanation.clone();
+                    s.overlay = Overlay::AnswerFeedback {
+                        correct: is_correct,
+                        explanation,
+                    };
+                    return;
+                }
+            }
+        }
+        Overlay::None => {}
+    }
+}
+
+/// Axis-separated tile collision. Resolves X then Y against solid tiles.
+fn move_and_collide(a: &mut Actor, level: &Level, tile: f32, on_ground: &mut bool) {
+    let dt = get_frame_time().min(1.0 / 30.0);
+    a.x += a.vx * dt;
+    resolve_axis(a, level, tile, true);
+    a.y += a.vy * dt;
+    *on_ground = resolve_axis(a, level, tile, false);
+}
+
+fn resolve_axis(a: &mut Actor, level: &Level, tile: f32, axis_x: bool) -> bool {
+    let mut grounded = false;
+    let min_tx = (a.x / tile).floor() as i32;
+    let max_tx = ((a.x + a.w - 0.01) / tile).floor() as i32;
+    let min_ty = (a.y / tile).floor() as i32;
+    let max_ty = ((a.y + a.h - 0.01) / tile).floor() as i32;
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            if !is_solid(tile_at(level, tx, ty)) {
+                continue;
+            }
+            let (bx, by) = (tx as f32 * tile, ty as f32 * tile);
+            if axis_x {
+                if a.vx > 0.0 {
+                    a.x = bx - a.w;
+                    a.vx = 0.0;
+                } else if a.vx < 0.0 {
+                    a.x = bx + tile;
+                    a.vx = 0.0;
+                }
+            } else if a.vy > 0.0 {
+                a.y = by - a.h;
+                a.vy = 0.0;
+                grounded = true;
+            } else if a.vy < 0.0 {
+                a.y = by + tile;
+                a.vy = 0.0;
+            }
+        }
+    }
+    grounded
+}
+
+fn draw(
+    s: &GameState,
+    m: &GameManifest,
+    level: &Level,
+    sprites: &HashMap<String, Texture2D>,
+    bg: Color,
+    bg_img: Option<&Texture2D>,
+    tile: f32,
+) {
+    clear_background(bg);
+    // Parallax backdrop: scroll at 1/3 camera speed to fake depth.
+    if let Some(tex) = bg_img {
+        set_default_camera();
+        let (tw, th) = (tex.width(), tex.height());
+        let scale = VIEW_H / th;
+        let dw = tw * scale;
+        let dh = th * scale;
+        let parallax = -(s.camera_x * 0.33) % dw;
+        let mut x = parallax - dw;
+        while x < VIEW_W {
+            draw_texture_ex(
+                tex,
+                x,
+                VIEW_H - dh,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    ..Default::default()
+                },
+            );
+            x += dw;
+        }
+    }
+    set_camera(&Camera2D {
+        zoom: vec2(2.0 / VIEW_W, 2.0 / VIEW_H),
+        target: vec2(s.camera_x + VIEW_W * 0.5, VIEW_H * 0.5),
+        ..Default::default()
+    });
+    set_camera(&Camera2D {
+        zoom: vec2(2.0 / VIEW_W, 2.0 / VIEW_H),
+        target: vec2(s.camera_x + VIEW_W * 0.5, VIEW_H * 0.5),
+        ..Default::default()
+    });
+
+    // Tiles
+    let start_tx = (s.camera_x / tile) as i32;
+    let end_tx = ((s.camera_x + VIEW_W) / tile) as i32 + 1;
+    for ty in 0..level.tiles.len() as i32 {
+        for tx in start_tx..end_tx {
+            let c = tile_at(level, tx, ty);
+            let (x, y) = (tx as f32 * tile, ty as f32 * tile);
+            match c {
+                '#' => draw_rectangle(x, y, tile, tile, Color::new(0.3, 0.2, 0.1, 1.0)),
+                '=' => draw_rectangle(x, y, tile, tile * 0.25, Color::new(0.5, 0.3, 0.2, 1.0)),
+                '^' => draw_triangle(
+                    vec2(x, y + tile),
+                    vec2(x + tile * 0.5, y),
+                    vec2(x + tile, y + tile),
+                    RED,
+                ),
+                _ => {}
+            }
+        }
+    }
+    let _ = m; // (reserved for HUD text using manifest.title)
+
+    // Actors (triggers drawn first so the player renders above them)
+    for a in s
+        .triggers
+        .iter()
+        .chain(s.pickups.iter())
+        .chain(s.enemies.iter())
+        .chain(std::iter::once(&s.player))
+    {
+        if let Some(tex) = sprites.get(&a.sprite) {
+            draw_texture_ex(
+                tex,
+                a.x,
+                a.y,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(a.w, a.h)),
+                    ..Default::default()
+                },
+            );
+        } else {
+            draw_rectangle(a.x, a.y, a.w, a.h, GREEN);
+        }
+    }
+
+    // HUD (screen space)
+    set_default_camera();
+    draw_text(
+        &format!("SCORE {}   HP {}", s.score, s.player.hp),
+        16.0,
+        28.0,
+        28.0,
+        WHITE,
+    );
+
+    if s.nearby_activity.is_some() && matches!(s.overlay, Overlay::None) {
+        draw_text(
+            "[E] interact",
+            VIEW_W * 0.5 - 80.0,
+            VIEW_H - 24.0,
+            24.0,
+            YELLOW,
+        );
+    }
+    if s.show_quest_log {
+        draw_quest_log(s);
+    }
+    draw_overlay(&s.overlay, sprites);
+}
+
+fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
+    draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.85));
+    draw_rectangle_lines(x, y, w, h, 3.0, WHITE);
+}
+
+fn draw_quest_log(s: &GameState) {
+    let (w, h) = (360.0, 220.0);
+    let (x, y) = (VIEW_W - w - 16.0, 48.0);
+    draw_panel(x, y, w, h);
+    draw_text("QUEST LOG  [Q to close]", x + 12.0, y + 24.0, 20.0, YELLOW);
+    let mut row = y + 48.0;
+    if s.quest_log.is_empty() {
+        draw_text("(no quests yet)", x + 12.0, row, 18.0, GRAY);
+    } else {
+        for q in &s.quest_log {
+            let mark = if q.completed { "[x]" } else { "[ ]" };
+            let line = format!("{mark} {}", q.description);
+            draw_text(&line, x + 12.0, row, 18.0, WHITE);
+            row += 22.0;
+            draw_text(
+                &format!(
+                    "    -> {} ({},{})",
+                    q.target_level, q.target[0], q.target[1]
+                ),
+                x + 12.0,
+                row,
+                16.0,
+                GRAY,
+            );
+            row += 24.0;
+            if row > y + h - 20.0 {
+                break;
+            }
+        }
+    }
+}
+
+fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
+    match overlay {
+        Overlay::None => {}
+        Overlay::SeeImage {
+            title,
+            image_key,
+            caption,
+        } => {
+            let (w, h) = (VIEW_W - 80.0, VIEW_H - 80.0);
+            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            draw_panel(x, y, w, h);
+            draw_text(&format!("SEE — {title}"), x + 16.0, y + 26.0, 22.0, YELLOW);
+            let img_box_y = y + 44.0;
+            let img_box_h = h - 44.0 - 48.0;
+            if let Some(tex) = sprites.get(image_key) {
+                // Letterbox: fit inside (w-32) x img_box_h while preserving aspect.
+                let avail_w = w - 32.0;
+                let avail_h = img_box_h;
+                let (tw, th) = (tex.width(), tex.height());
+                let scale = (avail_w / tw).min(avail_h / th);
+                let dw = tw * scale;
+                let dh = th * scale;
+                let dx = x + (w - dw) * 0.5;
+                let dy = img_box_y + (avail_h - dh) * 0.5;
+                draw_texture_ex(
+                    tex,
+                    dx,
+                    dy,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(dw, dh)),
+                        ..Default::default()
+                    },
+                );
+            } else {
+                draw_text(
+                    &format!("(missing image '{image_key}')"),
+                    x + 16.0,
+                    img_box_y + 40.0,
+                    18.0,
+                    RED,
+                );
+            }
+            wrap_text(caption, x + 16.0, y + h - 40.0, w - 32.0, 16.0, WHITE);
+            draw_text("[Enter] close", x + 16.0, y + h - 16.0, 14.0, GRAY);
+        }
+        Overlay::Learn { title, body } => {
+            let (w, h) = (VIEW_W - 120.0, VIEW_H - 140.0);
+            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            draw_panel(x, y, w, h);
+            draw_text(
+                &format!("LEARN — {title}"),
+                x + 16.0,
+                y + 28.0,
+                22.0,
+                YELLOW,
+            );
+            wrap_text(body, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
+            draw_text("[Enter] to close", x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+        Overlay::QuestAdded { title, description } => {
+            let (w, h) = (520.0, 160.0);
+            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            draw_panel(x, y, w, h);
+            draw_text(
+                &format!("NEW QUEST — {title}"),
+                x + 16.0,
+                y + 28.0,
+                20.0,
+                YELLOW,
+            );
+            wrap_text(description, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
+            draw_text("[Enter] continue", x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+        Overlay::Ask {
+            title,
+            question,
+            options,
+            ..
+        } => {
+            let (w, h) = (560.0, 320.0);
+            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            draw_panel(x, y, w, h);
+            draw_text(&format!("ASK — {title}"), x + 16.0, y + 28.0, 22.0, YELLOW);
+            wrap_text(question, x + 16.0, y + 60.0, w - 32.0, 20.0, WHITE);
+            for (i, opt) in options.iter().enumerate() {
+                draw_text(
+                    &format!("{}. {opt}", i + 1),
+                    x + 24.0,
+                    y + 140.0 + (i as f32) * 28.0,
+                    20.0,
+                    WHITE,
+                );
+            }
+            draw_text("press 1-4 to answer", x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+        Overlay::AnswerFeedback {
+            correct,
+            explanation,
+        } => {
+            let (w, h) = (520.0, 180.0);
+            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            draw_panel(x, y, w, h);
+            let (label, color) = if *correct {
+                ("CORRECT!", GREEN)
+            } else {
+                ("NOT QUITE", RED)
+            };
+            draw_text(label, x + 16.0, y + 32.0, 26.0, color);
+            wrap_text(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE);
+            draw_text("[Enter] continue", x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+    }
+}
+
+fn wrap_text(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color) {
+    let mut line = String::new();
+    let mut cy = y;
+    let approx_char = font_size * 0.55;
+    let max_chars = ((max_w / approx_char) as usize).max(1);
+    for word in text.split_whitespace() {
+        if line.len() + word.len() + 1 > max_chars {
+            draw_text(&line, x, cy, font_size, color);
+            cy += font_size + 4.0;
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        draw_text(&line, x, cy, font_size, color);
+    }
+}

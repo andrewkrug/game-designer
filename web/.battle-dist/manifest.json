@@ -1,0 +1,453 @@
+{
+  "name": "battle-sandwich",
+  "version": "0.2.0",
+  "title": "Battle Sandwich",
+  "description": "A bread-slicing brawler where a sentient club sandwich battles villainous condiments across a Parisian patisserie to rescue its bacon strip from the Grand Pickle.",
+  "world": {
+    "gravity": 1800.0,
+    "scroll_speed": 180.0,
+    "tile_size": 32,
+    "music": "bistro_roof_theme",
+    "background_color": "#f5c97a",
+    "background_image": null
+  },
+  "player": {
+    "id": "blt_the_brave",
+    "sprite": "blt_the_brave.png",
+    "width": 32.0,
+    "height": 32.0,
+    "behavior": {
+      "kind": "player",
+      "jump_velocity": 600.0,
+      "move_speed": 180.0
+    },
+    "hp": 5,
+    "damage": 0
+  },
+  "enemies": [
+    {
+      "id": "mustard_minion",
+      "sprite": "mustard_minion.png",
+      "width": 28.0,
+      "height": 28.0,
+      "behavior": {
+        "kind": "patrol",
+        "speed": 60.0,
+        "range": 4.0
+      },
+      "hp": 2,
+      "damage": 1
+    },
+    {
+      "id": "ketchup_crawler",
+      "sprite": "ketchup_crawler.png",
+      "width": 32.0,
+      "height": 24.0,
+      "behavior": {
+        "kind": "chase",
+        "speed": 80.0,
+        "aggro_range": 150.0
+      },
+      "hp": 3,
+      "damage": 1
+    },
+    {
+      "id": "grand_pickle_napoleon",
+      "sprite": "grand_pickle_napoleon.png",
+      "width": 36.0,
+      "height": 40.0,
+      "behavior": {
+        "kind": "chase",
+        "speed": 55.0,
+        "aggro_range": 220.0
+      },
+      "hp": 10,
+      "damage": 2
+    },
+    {
+      "id": "brioche_trigger",
+      "sprite": "brioche.png",
+      "width": 32.0,
+      "height": 32.0,
+      "behavior": {
+        "kind": "activity_trigger",
+        "activity": "learn_bread_science"
+      },
+      "hp": 0,
+      "damage": 0
+    },
+    {
+      "id": "see_image_trigger",
+      "sprite": "activity_sign.png",
+      "width": 24.0,
+      "height": 32.0,
+      "behavior": {
+        "kind": "activity_trigger",
+        "activity": "see_bistro"
+      },
+      "hp": 0,
+      "damage": 0
+    },
+    {
+      "id": "see_url_trigger",
+      "sprite": "activity_sign.png",
+      "width": 24.0,
+      "height": 32.0,
+      "behavior": {
+        "kind": "activity_trigger",
+        "activity": "see_wiki"
+      },
+      "hp": 0,
+      "damage": 0
+    },
+    {
+      "id": "do_trigger",
+      "sprite": "whisk.png",
+      "width": 28.0,
+      "height": 36.0,
+      "behavior": {
+        "kind": "activity_trigger",
+        "activity": "do_cellar_quest"
+      },
+      "hp": 0,
+      "damage": 0
+    },
+    {
+      "id": "ask_trigger",
+      "sprite": "activity_sign.png",
+      "width": 24.0,
+      "height": 32.0,
+      "behavior": {
+        "kind": "activity_trigger",
+        "activity": "ask_paris"
+      },
+      "hp": 0,
+      "damage": 0
+    }
+  ],
+  "collectibles": [
+    {
+      "id": "toothpick_coin",
+      "sprite": "toothpick_coin.png",
+      "width": 16.0,
+      "height": 16.0,
+      "behavior": {
+        "kind": "pickup",
+        "score": 10
+      },
+      "hp": 0,
+      "damage": 0
+    }
+  ],
+  "mission": {
+    "id": "escape-the-pickle",
+    "title": "Escape the Pickle",
+    "description": "Grand Pickle Napoléon has kidnapped BLT's beloved Bacon Strip and retreated to the wine cellars beneath Café Fromage! Battle through mustard minions on the sun-drenched rooftop, collect golden toothpicks, and learn the secrets of Parisian bread science from the wise Brioche — then descend into the cellar and face the Grand Pickle himself!",
+    "levels": [
+      {
+        "id": "bistro-roof",
+        "width": 50,
+        "height": 15,
+        "tiles": [
+          "..................................................",
+          "..................................................",
+          "..................................................",
+          "....=====...................=====.................",
+          "..................................................",
+          "...........=====..........=====...................",
+          "..................................................",
+          "=====.....................................=====....",
+          "..................................................",
+          ".....====.........====.........====...............",
+          "..................................................",
+          "..................................................",
+          "..................................................",
+          "..................................................",
+          "##################################################"
+        ],
+        "spawns": [
+          {
+            "entity": "brioche_trigger",
+            "x": 5,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 8,
+            "y": 13
+          },
+          {
+            "entity": "see_image_trigger",
+            "x": 12,
+            "y": 13
+          },
+          {
+            "entity": "mustard_minion",
+            "x": 16,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 19,
+            "y": 13
+          },
+          {
+            "entity": "see_url_trigger",
+            "x": 22,
+            "y": 13
+          },
+          {
+            "entity": "mustard_minion",
+            "x": 27,
+            "y": 13
+          },
+          {
+            "entity": "do_trigger",
+            "x": 31,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 35,
+            "y": 13
+          },
+          {
+            "entity": "mustard_minion",
+            "x": 40,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 44,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 6,
+            "y": 8
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 16,
+            "y": 8
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 26,
+            "y": 8
+          }
+        ],
+        "player_start": [
+          1,
+          13
+        ],
+        "exit": [
+          48,
+          13
+        ],
+        "load_screen": {
+          "image": "bistro_roof_bg.png",
+          "caption": "Golden hour blazes over Café Fromage. BLT draws a toothpick sword and steps onto the rooftop — mustard minions are everywhere!",
+          "timing": {
+            "mode": "realtime",
+            "min_seconds": 1.5
+          }
+        },
+        "background_image": "bistro_roof_bg.png",
+        "background_color": "#f5c97a",
+        "music": "bistro_roof_theme",
+        "title": "The Bistro Rooftop"
+      },
+      {
+        "id": "cellar-fight",
+        "width": 40,
+        "height": 15,
+        "tiles": [
+          "........................................",
+          "........................................",
+          "........................................",
+          "....=====.............=====.............",
+          "........................................",
+          "..........=====.......=====.............",
+          "........................................",
+          "====............................====....",
+          "........................................",
+          ".....====......====......====...........",
+          "........................................",
+          "........................................",
+          "........................................",
+          "........................................",
+          "########################################"
+        ],
+        "spawns": [
+          {
+            "entity": "ask_trigger",
+            "x": 6,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 10,
+            "y": 13
+          },
+          {
+            "entity": "ketchup_crawler",
+            "x": 15,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 20,
+            "y": 13
+          },
+          {
+            "entity": "ketchup_crawler",
+            "x": 25,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 30,
+            "y": 13
+          },
+          {
+            "entity": "grand_pickle_napoleon",
+            "x": 34,
+            "y": 13
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 7,
+            "y": 7
+          },
+          {
+            "entity": "toothpick_coin",
+            "x": 16,
+            "y": 7
+          }
+        ],
+        "player_start": [
+          1,
+          13
+        ],
+        "exit": [
+          38,
+          13
+        ],
+        "load_screen": {
+          "image": "cellar_fight_bg.png",
+          "caption": "The cellar reeks of vinegar and ambition. Somewhere in the shadows, Grand Pickle Napoléon waits — and he is NOT happy.",
+          "timing": {
+            "mode": "fixed",
+            "duration_seconds": 4.0
+          }
+        },
+        "background_image": "cellar_fight_bg.png",
+        "background_color": "#1a1035",
+        "music": "cellar_fight_theme",
+        "title": "The Wine Cellar"
+      }
+    ]
+  },
+  "assets": {
+    "sprites": {
+      "activity_sign": "activity_sign.png",
+      "bistro_roof_bg": "bistro_roof_bg.png",
+      "blt_the_brave": "blt_the_brave.png",
+      "brioche": "brioche.png",
+      "cellar_fight_bg": "cellar_fight_bg.png",
+      "grand_pickle_napoleon": "grand_pickle_napoleon.png",
+      "ketchup_crawler": "ketchup_crawler.png",
+      "mustard_minion": "mustard_minion.png",
+      "toothpick_coin": "toothpick_coin.png",
+      "whisk": "whisk.png"
+    },
+    "audio": {
+      "bistro_roof_theme": "bistro_roof_theme.mp3",
+      "cellar_fight_theme": "cellar_fight_theme.mp3",
+      "sfx_activity_correct": "sfx_activity_correct.mp3",
+      "sfx_activity_wrong": "sfx_activity_wrong.mp3",
+      "sfx_enemy_defeat": "sfx_enemy_defeat.mp3",
+      "sfx_game_over": "sfx_game_over.mp3",
+      "sfx_jump": "sfx_jump.mp3",
+      "sfx_level_complete": "sfx_level_complete.mp3",
+      "sfx_mission_complete": "sfx_mission_complete.mp3",
+      "sfx_pickup": "sfx_pickup.mp3",
+      "sfx_player_hurt": "sfx_player_hurt.mp3",
+      "sfx_ui_confirm": "sfx_ui_confirm.mp3"
+    }
+  },
+  "sfx": {
+    "mission_complete": "sfx_mission_complete",
+    "level_complete": "sfx_level_complete",
+    "game_over": "sfx_game_over",
+    "player_hurt": "sfx_player_hurt",
+    "pickup": "sfx_pickup",
+    "jump": "sfx_jump",
+    "enemy_defeat": "sfx_enemy_defeat",
+    "activity_correct": "sfx_activity_correct",
+    "activity_wrong": "sfx_activity_wrong",
+    "ui_confirm": "sfx_ui_confirm"
+  },
+  "activities": [
+    {
+      "id": "learn_bread_science",
+      "title": "The Science of Bread",
+      "kind": {
+        "type": "learn",
+        "body": "## The Science of Bread\n\n**Gluten** is a protein network formed when flour is mixed with water — it gives bread its chewy, elastic structure.\n\n- **Yeast** is a living microorganism that eats sugars and exhales CO₂ gas, making dough puff up and rise.\n- **Proofing** is the rest period where dough doubles in size thanks to yeast working its magic.\n- **The Maillard Reaction** is the chemical browning process responsible for bread's golden crust and complex flavour.\n- **Croissant lamination** folds cold butter into dough hundreds of times to create those legendary flaky layers.\n\n*Even BLT the Brave started as a humble loaf. Science made them delicious — and unstoppable!*"
+      }
+    },
+    {
+      "id": "see_bistro",
+      "title": "The Bistro Rooftop",
+      "kind": {
+        "type": "see",
+        "mode": "image",
+        "image": "bistro_roof_bg",
+        "caption": "The sun-drenched rooftop of Café Fromage — where BLT's adventure began!"
+      }
+    },
+    {
+      "id": "see_wiki",
+      "title": "A Brief History of Sandwiches",
+      "kind": {
+        "type": "see",
+        "mode": "url",
+        "url": "https://en.wikipedia.org/wiki/Sandwich",
+        "caption": "Discover the surprisingly dramatic real history of the sandwich!"
+      }
+    },
+    {
+      "id": "do_cellar_quest",
+      "title": "Into the Cellar!",
+      "kind": {
+        "type": "do",
+        "description": "Whisk is trembling in his wires — he's heard pickle commands echoing from the wine cellar below! Brave the cellar entrance and face the Grand Pickle.",
+        "target_level": "cellar-fight",
+        "target": [
+          5,
+          13
+        ],
+        "reward_score": 50
+      }
+    },
+    {
+      "id": "ask_paris",
+      "title": "Paris Quiz!",
+      "kind": {
+        "type": "ask",
+        "question": "Which famous iron landmark towers over the heart of Paris?",
+        "options": [
+          "Big Ben",
+          "The Eiffel Tower",
+          "The Colosseum",
+          "The Leaning Tower of Pisa"
+        ],
+        "correct": 1,
+        "explanation": "The Eiffel Tower was built in 1889 for the World's Fair and stands 330 metres tall — the most-visited paid monument in the world!",
+        "reward_score": 25
+      }
+    }
+  ]
+}

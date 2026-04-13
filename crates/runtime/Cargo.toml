@@ -1,0 +1,26 @@
+[package]
+name = "game-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "game-runtime"
+path = "src/main.rs"
+
+[[bin]]
+name = "runtime-test"
+path = "src/bin_test.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+game-manifest = { path = "../manifest" }
+# Audio on all platforms. The wasm build needs the JS bundle to define
+# `audio_init` / `audio_play_buffer` / `audio_source_stop` — added to our
+# bundle alongside the GL stubs.
+macroquad = { version = "=0.4.5", default-features = false, features = ["audio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dirs = "6"

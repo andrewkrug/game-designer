@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>game-runtime</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
+    body { display: flex; align-items: center; justify-content: center; }
+    canvas { image-rendering: pixelated; background: #000; display: block; }
+    .gp-status {
+      position: fixed; bottom: 8px; right: 10px; z-index: 10;
+      font: 11px ui-monospace, Menlo, monospace; color: #8b93a8;
+      background: rgba(0,0,0,0.5); padding: 3px 8px; border-radius: 10px;
+      pointer-events: none;
+    }
+    .gp-status.connected { color: #5fd07f; }
+  </style>
+</head>
+<body>
+  <canvas id="glcanvas" tabindex="1" width="800" height="480"></canvas>
+  <div class="gp-status" id="gp-status">no gamepad</div>
+  <script src="mq_js_bundle.js"></script>
+  <script>load("runtime.wasm");</script>
+
+  <!--
+    Gamepad → keyboard bridge.
+    Polls navigator.getGamepads() each animation frame, synthesizes
+    KeyboardEvent('keydown'/'keyup') on the canvas based on button and
+    axis state so macroquad (which listens for raw keyboard) picks it up
+    without any Rust-side changes.
+
+    Standard HID mapping (JOWUA multi-device controller, Xbox-style):
+      btn 0  A / Cross      → Space    (Jump)
+      btn 1  B / Circle     → E        (Interact)
+      btn 3  Y / Triangle   → K        (Rebind keys)
+      btn 9  Start          → Escape   (Pause / close overlay)
+      btn 8  Select / Back  → Slash    (Toggle help)
+      btn 12 D-pad up       → ArrowUp
+      btn 13 D-pad down     → ArrowDown
+      btn 14 D-pad left     → ArrowLeft
+      btn 15 D-pad right    → ArrowRight
+      axis 0 left stick X   → Arrow Left/Right (deadzone 0.30)
+      axis 1 left stick Y   → Arrow Up/Down    (deadzone 0.30)
+  -->
+  <script>
+  (function () {
+    const canvas = document.getElementById('glcanvas');
+    const status = document.getElementById('gp-status');
+    const DEAD = 0.30;
+
+    // button index → KeyboardEvent.key / code pair
+    const BUTTON_MAP = {
+      0:  { key: ' ',          code: 'Space'      },
+      1:  { key: 'e',          code: 'KeyE'       },
+      3:  { key: 'k',          code: 'KeyK'       },
+      8:  { key: '/',          code: 'Slash'      },
+      9:  { key: 'Escape',     code: 'Escape'     },
+      12: { key: 'ArrowUp',    code: 'ArrowUp'    },
+      13: { key: 'ArrowDown',  code: 'ArrowDown'  },
+      14: { key: 'ArrowLeft',  code: 'ArrowLeft'  },
+      15: { key: 'ArrowRight', code: 'ArrowRight' },
+    };
+    // axis → (negative key, positive key)
+    const AXIS_MAP = {
+      0: [ { key: 'ArrowLeft', code: 'ArrowLeft' },
+           { key: 'ArrowRight', code: 'ArrowRight' } ],
+      1: [ { key: 'ArrowUp', code: 'ArrowUp' },
+           { key: 'ArrowDown', code: 'ArrowDown' } ],
+    };
+
+    // Track which logical keys are currently "held" so we emit one
+    // keydown / one keyup per transition.
+    const held = new Set();
+
+    function press(key, code, down) {
+      const id = code;
+      if (down && !held.has(id)) {
+        held.add(id);
+        const e = new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true });
+        canvas.dispatchEvent(e);
+        window.dispatchEvent(e);
+      } else if (!down && held.has(id)) {
+        held.delete(id);
+        const e = new KeyboardEvent('keyup', { key, code, bubbles: true, cancelable: true });
+        canvas.dispatchEvent(e);
+        window.dispatchEvent(e);
+      }
+    }
+
+    // Track edge-triggered buttons so a held button only fires one keydown
+    // (keyup comes naturally when released).
+    const prevBtn = {};
+
+    function poll() {
+      const pads = (navigator.getGamepads && navigator.getGamepads()) || [];
+      const pad = Array.from(pads).find(Boolean);
+      if (!pad) {
+        if (status.classList.contains('connected')) {
+          status.classList.remove('connected');
+          status.textContent = 'no gamepad';
+        }
+        requestAnimationFrame(poll);
+        return;
+      }
+      if (!status.classList.contains('connected')) {
+        status.classList.add('connected');
+        status.textContent = '🎮 ' + (pad.id || 'gamepad').slice(0, 34);
+      }
+
+      // Buttons
+      for (const [idxStr, mapping] of Object.entries(BUTTON_MAP)) {
+        const idx = +idxStr;
+        const btn = pad.buttons[idx];
+        const pressed = !!btn && (btn.pressed || btn.value > 0.5);
+        press(mapping.key, mapping.code, pressed);
+      }
+
+      // Axes
+      for (const [idxStr, [neg, pos]] of Object.entries(AXIS_MAP)) {
+        const idx = +idxStr;
+        const v = pad.axes[idx] ?? 0;
+        press(neg.key, neg.code, v < -DEAD);
+        press(pos.key, pos.code, v >  DEAD);
+      }
+
+      requestAnimationFrame(poll);
+    }
+
+    window.addEventListener('gamepadconnected', (e) => {
+      console.log('gamepad connected:', e.gamepad.id);
+      status.classList.add('connected');
+      status.textContent = '🎮 ' + e.gamepad.id.slice(0, 34);
+    });
+    window.addEventListener('gamepaddisconnected', (e) => {
+      console.log('gamepad disconnected:', e.gamepad.id);
+    });
+
+    requestAnimationFrame(poll);
+  })();
+  </script>
+</body>
+</html>

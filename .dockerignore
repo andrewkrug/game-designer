@@ -1,0 +1,9 @@
+target/
+dist/
+*.tar.gz
+.git/
+.github/
+.claude/
+design.toml
+.env
+.DS_Store

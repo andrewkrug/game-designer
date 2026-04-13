@@ -1,0 +1,36 @@
+[package]
+name = "game-designer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "game-designer"
+path = "src/main.rs"
+
+[dependencies]
+game-manifest = { path = "../manifest" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+rmcp = { version = "0.16", features = ["client", "transport-child-process"] }
+schemars = "1"
+clap = { version = "4", features = ["derive", "env"] }
+base64 = "0.22"
+futures = "0.3"
+toml = "0.8"
+dirs = "6"
+dialoguer = "0.11"
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+include_dir = "0.7"
+mime_guess = "2"
+tokio-stream = "0.1"

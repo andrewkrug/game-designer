@@ -1,0 +1,6 @@
+^target/
+^dist/
+\.git/
+Cargo\.lock$
+^\.claude/settings\.local\.json$
+\.tar\.gz$

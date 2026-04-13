@@ -1,0 +1,10 @@
+/target
+/dist
+/*.tar.gz
+**/*.rs.bk
+.DS_Store
+.env
+# Claude Code session-local settings can contain API keys from approved Bash commands
+.claude/settings.local.json
+# Creative brief often contains private content
+/design.toml

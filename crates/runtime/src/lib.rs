@@ -9,7 +9,7 @@ use game_manifest::{
     SeeTarget,
 };
 use macroquad::audio::{
-    PlaySoundParams, Sound, load_sound, play_sound, play_sound_once, stop_sound,
+    PlaySoundParams, Sound, load_sound, play_sound, stop_sound,
 };
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -248,8 +248,82 @@ fn bindings_path() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|h| h.join(".config/game-designer/bindings.json"))
 }
 
-const VIEW_W: f32 = 800.0;
-const VIEW_H: f32 = 480.0;
+/// Tracks whether the player is using a keyboard or a gamepad so that
+/// on-screen hints show the right button labels. The gamepad JS bridge
+/// maps face buttons to Space/E/Escape/Slash — when we see arrow keys
+/// held simultaneously with a face button (very rare on keyboard), we
+/// switch to gamepad mode. Any real (non-arrow) keyboard key press
+/// without simultaneous arrows switches back.
+#[derive(Clone, Copy, PartialEq)]
+enum InputDevice { Keyboard, Gamepad }
+
+static mut INPUT_DEVICE: InputDevice = InputDevice::Keyboard;
+
+fn detect_input_device() {
+    let arrows = is_key_down(KeyCode::Left)
+        || is_key_down(KeyCode::Right)
+        || is_key_down(KeyCode::Up)
+        || is_key_down(KeyCode::Down);
+    let face = is_key_pressed(KeyCode::Space)
+        || is_key_pressed(KeyCode::E)
+        || is_key_pressed(KeyCode::Escape)
+        || is_key_pressed(KeyCode::K);
+    // Gamepad bridge fires arrows + face buttons in the same frame.
+    // A real keyboard player almost never presses Space while holding an arrow
+    // AND another face button simultaneously.
+    if arrows && face {
+        unsafe { INPUT_DEVICE = InputDevice::Gamepad; }
+    }
+    // Any letter/number key pressed alone (not arrow/space/e) → keyboard
+    for k in [KeyCode::W, KeyCode::A, KeyCode::S, KeyCode::D,
+              KeyCode::Q, KeyCode::R, KeyCode::T, KeyCode::M, KeyCode::N] {
+        if is_key_pressed(k) {
+            unsafe { INPUT_DEVICE = InputDevice::Keyboard; }
+        }
+    }
+}
+
+fn is_gamepad() -> bool {
+    unsafe { INPUT_DEVICE == InputDevice::Gamepad }
+}
+
+/// Return the appropriate button label for the given action.
+fn btn(label_kb: &str, label_gp: &str) -> String {
+    if is_gamepad() {
+        label_gp.to_string()
+    } else {
+        label_kb.to_string()
+    }
+}
+
+/// Fixed virtual viewport height in world pixels. The camera always shows
+/// exactly this much vertical space, and the width adjusts to match the
+/// screen's aspect ratio. This ensures tiles (32px) and entities are the
+/// same visual size on a 720p laptop and a 4K TV.
+const VIRTUAL_H: f32 = 480.0;
+
+/// Virtual viewport width — computed from the screen's aspect ratio so
+/// the game fills the display without stretching.
+fn vw() -> f32 {
+    let aspect = screen_width() / screen_height().max(1.0);
+    VIRTUAL_H * aspect
+}
+
+/// Virtual viewport height — always `VIRTUAL_H` (480 world pixels).
+fn vh() -> f32 {
+    VIRTUAL_H
+}
+
+/// Set a camera that maps the virtual coordinate space (0,0)–(vw,vh)
+/// to the full physical screen. Use this for HUD, load screens, overlays —
+/// anything drawn in virtual coords outside of the scrolling game camera.
+fn set_virtual_camera() {
+    set_camera(&Camera2D {
+        zoom: vec2(2.0 / vw(), 2.0 / vh()),
+        target: vec2(vw() * 0.5, vh() * 0.5),
+        ..Default::default()
+    });
+}
 
 /// Open a URL. Native: shells out to `/usr/bin/open`. WASM: we can't
 /// synchronously call `window.open` without a user gesture/JS bridge, so
@@ -296,7 +370,14 @@ struct AudioBank {
     now_playing: Option<String>,
     music_enabled: bool,
     sfx_enabled: bool,
+    /// Currently playing SFX sound — stopped before a new one starts so
+    /// effects never overlap, and auto-stopped after `SFX_MAX_SECS`.
+    active_sfx: Option<(Sound, f64)>,
 }
+
+/// Maximum SFX playback duration in seconds. Effects longer than this are
+/// cut off so generated audio doesn't produce chaotic overlapping noise.
+const SFX_MAX_SECS: f64 = 1.0;
 
 impl AudioBank {
     fn toggle_music(&mut self) {
@@ -366,29 +447,58 @@ impl AudioBank {
             now_playing: None,
             music_enabled: true,
             sfx_enabled: true,
+            active_sfx: None,
         }
     }
 
-    fn play_sfx(&self, m: &GameManifest, slot: SfxSlot) {
+    fn play_sfx(&mut self, m: &GameManifest, slot: SfxSlot) {
         if !self.sfx_enabled {
             return;
         }
         let key = slot.key(&m.sfx);
         let Some(k) = key else { return };
         if let Some(sound) = self.sfx.get(k) {
-            play_sound_once(sound);
+            // Stop any active SFX so effects never overlap.
+            if let Some((prev, _)) = self.active_sfx.take() {
+                stop_sound(&prev);
+            }
+            play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: false,
+                    volume: 0.7,
+                },
+            );
+            self.active_sfx = Some((sound.clone(), get_time()));
         }
+    }
+
+    /// Auto-stop SFX that have exceeded the max duration. Call once per frame.
+    fn tick_sfx(&mut self) {
+        if let Some((ref snd, started)) = self.active_sfx {
+            if get_time() - started > SFX_MAX_SECS {
+                stop_sound(snd);
+                self.active_sfx = None;
+            }
+        }
+    }
+
+    /// Stop ALL music tracks. Called on phase transitions to ensure nothing
+    /// bleeds across load screens / game over / level changes.
+    fn stop_all_music(&mut self) {
+        for s in self.music.values() {
+            stop_sound(s);
+        }
+        self.now_playing = None;
     }
 
     fn play_music(&mut self, key: &str) {
         if self.now_playing.as_deref() == Some(key) {
             return;
         }
-        if let Some(old) = &self.now_playing {
-            if let Some(s) = self.music.get(old) {
-                stop_sound(s);
-            }
-        }
+        // Stop ALL music tracks first — not just the one we think is
+        // playing — to guarantee no overlapping loops.
+        self.stop_all_music();
         self.now_playing = Some(key.to_string());
         if self.music_enabled {
             if let Some(s) = self.music.get(key) {
@@ -476,6 +586,7 @@ pub async fn run() {
 
     loop {
         let dt = get_frame_time().min(1.0 / 30.0);
+        detect_input_device();
 
         // Global UI toggles take precedence over phase input so you can
         // always open help / remap mid-play.
@@ -564,11 +675,12 @@ pub async fn run() {
                     .background_image
                     .as_deref()
                     .and_then(|k| sprites.get(k));
-                let result = update(&mut state, &manifest, level, dt, tile, &audio, &bindings);
+                let result = update(&mut state, &manifest, level, dt, tile, &mut audio, &bindings);
                 draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
                 match result {
                     TickOutcome::Continue => {}
                     TickOutcome::LevelCleared => {
+                        audio.stop_all_music();
                         audio.play_sfx(&manifest, SfxSlot::LevelComplete);
                         phase = Phase::LevelComplete {
                             level_idx: *level_idx,
@@ -576,6 +688,7 @@ pub async fn run() {
                         };
                     }
                     TickOutcome::PlayerDied => {
+                        audio.stop_all_music();
                         audio.play_sfx(&manifest, SfxSlot::GameOver);
                         phase = Phase::GameOver {
                             started: get_time(),
@@ -619,11 +732,14 @@ pub async fn run() {
                 draw_overlay_banner("MISSION COMPLETE", &manifest.mission.title, GOLD);
                 draw_centered_text(
                     &format!("score {}", state.score),
-                    VIEW_H * 0.5 + 50.0,
+                    vh() * 0.5 + 50.0,
                     24.0,
                     WHITE,
                 );
-                if is_key_pressed(KeyCode::Enter) && (get_time() - *started) > 1.0 {
+                let cont = is_key_pressed(KeyCode::Enter)
+                    || is_key_pressed(KeyCode::A)
+                    || is_key_pressed(KeyCode::Space);
+                if cont && (get_time() - *started) > 1.0 {
                     phase = Phase::LoadScreen {
                         level_idx: 0,
                         started: get_time(),
@@ -633,8 +749,11 @@ pub async fn run() {
             }
             Phase::GameOver { started } => {
                 clear_background(Color::new(0.10, 0.04, 0.04, 1.0));
-                draw_overlay_banner("GAME OVER", "press enter to retry", RED);
-                if is_key_pressed(KeyCode::Enter) && (get_time() - *started) > 0.8 {
+                draw_overlay_banner("GAME OVER", &btn("press Enter to retry", "press A to retry"), RED);
+                let retry = is_key_pressed(KeyCode::Enter)
+                    || is_key_pressed(KeyCode::A)
+                    || is_key_pressed(KeyCode::Space);
+                if retry && (get_time() - *started) > 0.8 {
                     phase = Phase::LoadScreen {
                         level_idx: 0,
                         started: get_time(),
@@ -646,6 +765,7 @@ pub async fn run() {
         if help_visible {
             draw_help_overlay(&bindings, &audio);
         }
+        audio.tick_sfx();
         next_frame().await;
     }
 }
@@ -725,7 +845,7 @@ fn captureable_keys() -> impl Iterator<Item = KeyCode> {
 
 fn draw_help_overlay(b: &Bindings, audio: &AudioBank) {
     // Corner cheat-sheet — non-blocking, low-alpha.
-    set_default_camera();
+    set_virtual_camera();
     let mut lines: Vec<String> = Action::ALL
         .iter()
         .map(|a| format!("{:<18} {}", a.label(), b.pretty(*a)))
@@ -738,7 +858,7 @@ fn draw_help_overlay(b: &Bindings, audio: &AudioBank) {
     ));
     let w = 360.0;
     let h = (lines.len() as f32) * 18.0 + 26.0;
-    let (x, y) = (VIEW_W - w - 10.0, 10.0);
+    let (x, y) = (vw() - w - 10.0, 10.0);
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.75));
     draw_rectangle_lines(x, y, w, h, 2.0, Color::new(1.0, 1.0, 1.0, 0.4));
     draw_text(
@@ -754,7 +874,7 @@ fn draw_help_overlay(b: &Bindings, audio: &AudioBank) {
 }
 
 fn draw_bindings_overlay(b: &Bindings, active: Action) {
-    set_default_camera();
+    set_virtual_camera();
     clear_background(Color::new(0.03, 0.04, 0.07, 1.0));
     draw_centered_text("REBIND KEYS", 60.0, 36.0, YELLOW);
     draw_centered_text(
@@ -772,16 +892,16 @@ fn draw_bindings_overlay(b: &Bindings, active: Action) {
         } else {
             Color::new(0.10, 0.12, 0.18, 1.0)
         };
-        draw_rectangle(120.0, y - 22.0, VIEW_W - 240.0, 28.0, bg);
+        draw_rectangle(120.0, y - 22.0, vw() - 240.0, 28.0, bg);
         if is_active {
-            draw_rectangle_lines(120.0, y - 22.0, VIEW_W - 240.0, 28.0, 2.0, YELLOW);
+            draw_rectangle_lines(120.0, y - 22.0, vw() - 240.0, 28.0, 2.0, YELLOW);
         }
         draw_text(a.label(), 140.0, y, 18.0, WHITE);
         let right = format!("[ {} ]", b.pretty(*a));
         let d = measure_text(&right, None, 18, 1.0);
         draw_text(
             &right,
-            VIEW_W - 140.0 - d.width,
+            vw() - 140.0 - d.width,
             y,
             18.0,
             Color::new(0.8, 0.9, 1.0, 1.0),
@@ -795,19 +915,19 @@ fn draw_load_screen(
     elapsed: f32,
     timing: &LoadTiming,
 ) {
-    // Letterbox background.
     clear_background(BLACK);
+    set_virtual_camera();
     if let Some(key) = level.load_screen.image.as_deref()
         && let Some(tex) = sprites.get(key)
     {
         let (tw, th) = (tex.width(), tex.height());
-        let scale = (VIEW_W / tw).max(VIEW_H / th);
+        let scale = (vw() / tw).max(vh() / th);
         let dw = tw * scale;
         let dh = th * scale;
         draw_texture_ex(
             tex,
-            (VIEW_W - dw) * 0.5,
-            (VIEW_H - dh) * 0.5,
+            (vw() - dw) * 0.5,
+            (vh() - dh) * 0.5,
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(dw, dh)),
@@ -815,7 +935,7 @@ fn draw_load_screen(
             },
         );
         // Dim overlay for text legibility.
-        draw_rectangle(0.0, 0.0, VIEW_W, VIEW_H, Color::new(0.0, 0.0, 0.0, 0.45));
+        draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(0.0, 0.0, 0.0, 0.45));
     }
     // Title + caption card.
     let title = if level.title.is_empty() {
@@ -823,40 +943,44 @@ fn draw_load_screen(
     } else {
         level.title.clone()
     };
-    draw_centered_text(&title.to_uppercase(), VIEW_H * 0.35, 40.0, WHITE);
+    draw_centered_text(&title.to_uppercase(), vh() * 0.35, 40.0, WHITE);
     wrap_centered(
         &level.load_screen.caption,
-        VIEW_H * 0.55,
-        VIEW_W - 160.0,
+        vh() * 0.55,
+        vw() - 160.0,
         20.0,
     );
     // Timing badge / hint at bottom.
     let hint = match timing {
         LoadTiming::Fixed { duration_seconds } => {
             let remaining = (*duration_seconds - elapsed).max(0.0);
-            format!("starting in {remaining:.1}s   ·   press enter to skip")
+            btn(
+                &format!("starting in {remaining:.1}s   ·   press Enter to skip"),
+                &format!("starting in {remaining:.1}s   ·   press A to skip"),
+            )
         }
         LoadTiming::Realtime { min_seconds } => {
             if elapsed < *min_seconds {
                 let remaining = (*min_seconds - elapsed).max(0.0);
                 format!("loading · {remaining:.1}s remaining")
             } else {
-                "press enter to begin".to_string()
+                btn("press Enter to begin", "press A to begin")
             }
         }
     };
-    draw_centered_text(&hint, VIEW_H - 48.0, 18.0, Color::new(1.0, 1.0, 1.0, 0.7));
+    draw_centered_text(&hint, vh() - 48.0, 18.0, Color::new(1.0, 1.0, 1.0, 0.7));
 }
 
 fn draw_overlay_banner(top: &str, sub: &str, top_color: Color) {
-    draw_rectangle(0.0, 0.0, VIEW_W, VIEW_H, Color::new(0.0, 0.0, 0.0, 0.55));
-    draw_centered_text(top, VIEW_H * 0.42, 48.0, top_color);
-    draw_centered_text(sub, VIEW_H * 0.55, 22.0, WHITE);
+    set_virtual_camera();
+    draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(0.0, 0.0, 0.0, 0.55));
+    draw_centered_text(top, vh() * 0.42, 48.0, top_color);
+    draw_centered_text(sub, vh() * 0.55, 22.0, WHITE);
 }
 
 fn draw_centered_text(text: &str, y: f32, size: f32, color: Color) {
     let dim = measure_text(text, None, size as u16, 1.0);
-    draw_text(text, (VIEW_W - dim.width) * 0.5, y, size, color);
+    draw_text(text, (vw() - dim.width) * 0.5, y, size, color);
 }
 
 fn wrap_centered(text: &str, y_top: f32, max_w: f32, size: f32) {
@@ -902,9 +1026,10 @@ async fn load_sprites(m: &GameManifest) -> HashMap<String, Texture2D> {
         let full = format!("assets/{path}");
         match load_texture(&full).await {
             Ok(tex) => {
-                // Insert the same Texture2D under three names — it's an
-                // internally-Rc'd handle, so cloning is cheap and doesn't
-                // re-enter the texture context the way set_filter does.
+                // Note: set_filter(Nearest) is intentionally omitted here.
+                // Calling it inside the load loop triggers a RefCell
+                // double-borrow panic in macroquad's WASM backend because
+                // the texture context is still held by load_texture.
                 let stem = std::path::Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -1008,6 +1133,7 @@ enum Overlay {
         explanation: String,
         reward: i32,
         answered: Option<usize>,
+        selected: usize,
         activity_id: String,
     },
     QuestAdded {
@@ -1089,7 +1215,7 @@ fn update(
     level: &Level,
     dt: f32,
     tile: f32,
-    audio: &AudioBank,
+    audio: &mut AudioBank,
     b: &Bindings,
 ) -> TickOutcome {
     // If an overlay is active, it owns input — game world pauses.
@@ -1268,12 +1394,12 @@ fn update(
     }
 
     // --- Camera ---
-    let target = s.player.x - VIEW_W * 0.4;
+    let target = s.player.x - vw() * 0.4;
     s.camera_x += (target - s.camera_x) * (dt * 6.0).min(1.0);
     s.camera_x = s
         .camera_x
         .max(0.0)
-        .min((level.width as f32 * tile - VIEW_W).max(0.0));
+        .min((level.width as f32 * tile - vw()).max(0.0));
 
     TickOutcome::Continue
 }
@@ -1340,13 +1466,14 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
                 explanation: explanation.clone(),
                 reward: *reward_score,
                 answered: None,
+                selected: 0,
                 activity_id: act.id.clone(),
             };
         }
     }
 }
 
-fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &AudioBank) {
+fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
     match &mut s.overlay {
         Overlay::Learn { .. } | Overlay::QuestAdded { .. } | Overlay::SeeImage { .. } => {
             if is_key_pressed(KeyCode::Enter)
@@ -1372,15 +1499,37 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &AudioBank) {
             explanation,
             reward,
             answered,
+            selected,
             activity_id,
             ..
         } => {
             if answered.is_some() {
                 return;
-            } // waiting; click happens below via number keys
+            }
+            // D-pad / arrow key navigation
+            if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+                *selected = if *selected == 0 { options.len() - 1 } else { *selected - 1 };
+                audio.play_sfx(m, SfxSlot::UiConfirm);
+            }
+            if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+                *selected = (*selected + 1) % options.len();
+                audio.play_sfx(m, SfxSlot::UiConfirm);
+            }
+            // Confirm selection with Enter/Space/A, or number keys 1-4
+            let mut choice: Option<usize> = None;
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space)
+                || is_key_pressed(KeyCode::A)
+            {
+                choice = Some(*selected);
+            }
             let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
             for (i, k) in keys.iter().enumerate() {
                 if i < options.len() && is_key_pressed(*k) {
+                    choice = Some(i);
+                }
+            }
+            if let Some(i) = choice {
+                if i < options.len() {
                     *answered = Some(i);
                     let is_correct = i == *correct;
                     if is_correct {
@@ -1460,20 +1609,22 @@ fn draw(
     tile: f32,
 ) {
     clear_background(bg);
-    // Parallax backdrop: scroll at 1/3 camera speed to fake depth.
+    // Parallax backdrop: scale to cover the full virtual viewport, scroll at
+    // 1/3 camera speed to fake depth. Drawn through the virtual camera so it
+    // fills the screen correctly at any resolution.
     if let Some(tex) = bg_img {
-        set_default_camera();
+        set_virtual_camera();
         let (tw, th) = (tex.width(), tex.height());
-        let scale = VIEW_H / th;
+        let scale = (vw() / tw).max(vh() / th);
         let dw = tw * scale;
         let dh = th * scale;
         let parallax = -(s.camera_x * 0.33) % dw;
         let mut x = parallax - dw;
-        while x < VIEW_W {
+        while x < vw() {
             draw_texture_ex(
                 tex,
                 x,
-                VIEW_H - dh,
+                vh() - dh,
                 WHITE,
                 DrawTextureParams {
                     dest_size: Some(vec2(dw, dh)),
@@ -1483,20 +1634,16 @@ fn draw(
             x += dw;
         }
     }
+    // Scrolling game camera — shows the world with the player in view.
     set_camera(&Camera2D {
-        zoom: vec2(2.0 / VIEW_W, 2.0 / VIEW_H),
-        target: vec2(s.camera_x + VIEW_W * 0.5, VIEW_H * 0.5),
-        ..Default::default()
-    });
-    set_camera(&Camera2D {
-        zoom: vec2(2.0 / VIEW_W, 2.0 / VIEW_H),
-        target: vec2(s.camera_x + VIEW_W * 0.5, VIEW_H * 0.5),
+        zoom: vec2(2.0 / vw(), 2.0 / vh()),
+        target: vec2(s.camera_x + vw() * 0.5, vh() * 0.5),
         ..Default::default()
     });
 
     // Tiles
     let start_tx = (s.camera_x / tile) as i32;
-    let end_tx = ((s.camera_x + VIEW_W) / tile) as i32 + 1;
+    let end_tx = ((s.camera_x + vw()) / tile) as i32 + 1;
     for ty in 0..level.tiles.len() as i32 {
         for tx in start_tx..end_tx {
             let c = tile_at(level, tx, ty);
@@ -1541,7 +1688,7 @@ fn draw(
     }
 
     // HUD (screen space)
-    set_default_camera();
+    set_virtual_camera();
     draw_text(
         &format!("SCORE {}   HP {}", s.score, s.player.hp),
         16.0,
@@ -1552,9 +1699,9 @@ fn draw(
 
     if s.nearby_activity.is_some() && matches!(s.overlay, Overlay::None) {
         draw_text(
-            "[E] interact",
-            VIEW_W * 0.5 - 80.0,
-            VIEW_H - 24.0,
+            &btn("[E] interact", "[B] interact"),
+            vw() * 0.5 - 80.0,
+            vh() - 24.0,
             24.0,
             YELLOW,
         );
@@ -1572,7 +1719,7 @@ fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
 
 fn draw_quest_log(s: &GameState) {
     let (w, h) = (360.0, 220.0);
-    let (x, y) = (VIEW_W - w - 16.0, 48.0);
+    let (x, y) = (vw() - w - 16.0, 48.0);
     draw_panel(x, y, w, h);
     draw_text("QUEST LOG  [Q to close]", x + 12.0, y + 24.0, 20.0, YELLOW);
     let mut row = y + 48.0;
@@ -1610,8 +1757,8 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             image_key,
             caption,
         } => {
-            let (w, h) = (VIEW_W - 80.0, VIEW_H - 80.0);
-            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            let (w, h) = (vw() - 80.0, vh() - 80.0);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(&format!("SEE — {title}"), x + 16.0, y + 26.0, 22.0, YELLOW);
             let img_box_y = y + 44.0;
@@ -1646,11 +1793,11 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 );
             }
             wrap_text(caption, x + 16.0, y + h - 40.0, w - 32.0, 16.0, WHITE);
-            draw_text("[Enter] close", x + 16.0, y + h - 16.0, 14.0, GRAY);
+            draw_text(&btn("[Enter] close", "[A] close"), x + 16.0, y + h - 16.0, 14.0, GRAY);
         }
         Overlay::Learn { title, body } => {
-            let (w, h) = (VIEW_W - 120.0, VIEW_H - 140.0);
-            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            let (w, h) = (vw() - 120.0, vh() - 140.0);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(
                 &format!("LEARN — {title}"),
@@ -1660,11 +1807,11 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 YELLOW,
             );
             wrap_text(body, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
-            draw_text("[Enter] to close", x + 16.0, y + h - 16.0, 16.0, GRAY);
+            draw_text(&btn("[Enter] to close", "[A] to close"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
         Overlay::QuestAdded { title, description } => {
             let (w, h) = (520.0, 160.0);
-            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(
                 &format!("NEW QUEST — {title}"),
@@ -1674,36 +1821,49 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 YELLOW,
             );
             wrap_text(description, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
-            draw_text("[Enter] continue", x + 16.0, y + h - 16.0, 16.0, GRAY);
+            draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
         Overlay::Ask {
             title,
             question,
             options,
+            selected,
             ..
         } => {
             let (w, h) = (560.0, 320.0);
-            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(&format!("ASK — {title}"), x + 16.0, y + 28.0, 22.0, YELLOW);
             wrap_text(question, x + 16.0, y + 60.0, w - 32.0, 20.0, WHITE);
             for (i, opt) in options.iter().enumerate() {
+                let oy = y + 140.0 + (i as f32) * 28.0;
+                let is_sel = i == *selected;
+                // Highlight selected option
+                if is_sel {
+                    draw_rectangle(x + 16.0, oy - 18.0, w - 32.0, 26.0,
+                        Color::new(0.3, 0.4, 0.8, 0.3));
+                }
+                let prefix = if is_sel { ">" } else { " " };
                 draw_text(
-                    &format!("{}. {opt}", i + 1),
+                    &format!("{prefix} {}. {opt}", i + 1),
                     x + 24.0,
-                    y + 140.0 + (i as f32) * 28.0,
+                    oy,
                     20.0,
-                    WHITE,
+                    if is_sel { YELLOW } else { WHITE },
                 );
             }
-            draw_text("press 1-4 to answer", x + 16.0, y + h - 16.0, 16.0, GRAY);
+            draw_text(
+                &btn("press 1-4 to answer  ·  arrows to select, Enter to confirm",
+                     "D-pad to select, A to confirm"),
+                x + 16.0, y + h - 16.0, 14.0, GRAY,
+            );
         }
         Overlay::AnswerFeedback {
             correct,
             explanation,
         } => {
             let (w, h) = (520.0, 180.0);
-            let (x, y) = ((VIEW_W - w) * 0.5, (VIEW_H - h) * 0.5);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             let (label, color) = if *correct {
                 ("CORRECT!", GREEN)
@@ -1712,7 +1872,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             };
             draw_text(label, x + 16.0, y + 32.0, 26.0, color);
             wrap_text(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE);
-            draw_text("[Enter] continue", x + 16.0, y + h - 16.0, 16.0, GRAY);
+            draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
     }
 }

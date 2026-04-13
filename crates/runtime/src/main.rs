@@ -5,7 +5,7 @@ fn config() -> Conf {
         window_title: "game-runtime".to_string(),
         window_width: 800,
         window_height: 480,
-        high_dpi: true,
+        high_dpi: false,
         ..Default::default()
     }
 }

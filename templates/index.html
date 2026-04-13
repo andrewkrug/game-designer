@@ -7,7 +7,7 @@
   <style>
     html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
     body { display: flex; align-items: center; justify-content: center; }
-    canvas { image-rendering: pixelated; background: #000; display: block; }
+    canvas { image-rendering: pixelated; background: #000; display: block; width: 100vw; height: 100vh; }
     .gp-status {
       position: fixed; bottom: 8px; right: 10px; z-index: 10;
       font: 11px ui-monospace, Menlo, monospace; color: #8b93a8;
@@ -44,6 +44,16 @@
       axis 1 left stick Y   → Arrow Up/Down    (deadzone 0.30)
   -->
   <script>
+  // Global flag readable by WASM to switch button prompts.
+  // Set to 1 when gamepad input is detected, 0 when keyboard input is detected.
+  window._gamepad_active = 0;
+
+  // Listen for real keyboard presses to switch back to keyboard mode.
+  window.addEventListener('keydown', function(e) {
+    if (!e.isTrusted) return; // ignore synthetic events from the gamepad bridge
+    window._gamepad_active = 0;
+  });
+
   (function () {
     const canvas = document.getElementById('glcanvas');
     const status = document.getElementById('gp-status');
@@ -109,10 +119,12 @@
       }
 
       // Buttons
+      let anyPressed = false;
       for (const [idxStr, mapping] of Object.entries(BUTTON_MAP)) {
         const idx = +idxStr;
         const btn = pad.buttons[idx];
         const pressed = !!btn && (btn.pressed || btn.value > 0.5);
+        if (pressed) anyPressed = true;
         press(mapping.key, mapping.code, pressed);
       }
 
@@ -120,8 +132,10 @@
       for (const [idxStr, [neg, pos]] of Object.entries(AXIS_MAP)) {
         const idx = +idxStr;
         const v = pad.axes[idx] ?? 0;
+        if (Math.abs(v) > DEAD) anyPressed = true;
         press(neg.key, neg.code, v < -DEAD);
         press(pos.key, pos.code, v >  DEAD);
+      if (anyPressed) window._gamepad_active = 1;
       }
 
       requestAnimationFrame(poll);

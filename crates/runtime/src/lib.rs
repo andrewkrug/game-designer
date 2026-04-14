@@ -1133,7 +1133,7 @@ pub async fn run() {
                             audio.play_sfx(&manifest, SfxSlot::MissionComplete);
                             phase = Phase::MissionComplete { started: get_time() };
                         } else {
-                            phase = Phase::WorldMap;
+                            audio.stop_all_music(); phase = Phase::WorldMap;
                         }
                     } else {
                         let next = *level_idx + 1;
@@ -1165,7 +1165,7 @@ pub async fn run() {
                 if cont && (get_time() - *started) > 1.0 {
                     if manifest.world_map.is_some() {
                         map_state = manifest.world_map.as_ref().map(WorldMapState::new);
-                        phase = Phase::WorldMap;
+                        audio.stop_all_music(); phase = Phase::WorldMap;
                     } else {
                         phase = Phase::LoadScreen {
                             level_idx: 0,
@@ -1183,7 +1183,7 @@ pub async fn run() {
                     || is_key_pressed(KeyCode::Space);
                 if retry && (get_time() - *started) > 0.8 {
                     if manifest.world_map.is_some() {
-                        phase = Phase::WorldMap;
+                        audio.stop_all_music(); phase = Phase::WorldMap;
                     } else {
                         phase = Phase::LoadScreen {
                             level_idx: 0,
@@ -1217,7 +1217,7 @@ pub async fn run() {
                         audio.play_sfx(&manifest, SfxSlot::MissionComplete);
                         phase = Phase::MissionComplete { started: get_time() };
                     } else {
-                        phase = Phase::WorldMap;
+                        audio.stop_all_music(); phase = Phase::WorldMap;
                     }
                 }
             }

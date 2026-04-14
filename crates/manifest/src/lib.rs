@@ -115,12 +115,38 @@ pub enum MapNodeContent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SeeTarget {
-    /// Open an external URL in the system default browser (or a new tab
-    /// when running in the browser).
-    Url { url: String, caption: String },
+    /// Open an external URL in the in-game browser overlay.
+    Url {
+        url: String,
+        caption: String,
+        /// Optional tooltip overlays shown on the page to guide the player.
+        #[serde(default)]
+        tooltips: Vec<Tooltip>,
+    },
     /// Display an image from the game's sprite assets full-screen.
-    /// `image` must be a key in `assets.sprites`.
     Image { image: String, caption: String },
+}
+
+/// A rectangular highlight overlay on a See/URL page with a description.
+/// Coordinates are percentages (0–100) of the iframe viewport.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tooltip {
+    /// Short description shown beneath the browser frame.
+    pub text: String,
+    /// Position and size as percentage of the viewport (0–100).
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// "horizontal" or "vertical" — controls whether the highlight
+    /// rectangle is wider than tall or taller than wide. The runtime
+    /// uses this as a visual hint (border style).
+    #[serde(default = "default_orientation")]
+    pub orientation: String,
+}
+
+fn default_orientation() -> String {
+    "horizontal".into()
 }
 
 /// An Activity is a mini-interaction the creator places in the world. The

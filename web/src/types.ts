@@ -50,6 +50,12 @@ export interface SoundEffects {
   activity_wrong?: string | null;
   ui_confirm?: string | null;
 }
+export interface Tooltip {
+  text: string;
+  x: number; y: number;
+  width: number; height: number;
+  orientation: 'horizontal' | 'vertical';
+}
 export interface MapNode {
   label: string;
   x: number; y: number;

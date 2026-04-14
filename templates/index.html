@@ -41,6 +41,25 @@
       border: 2px solid #ff0; background: rgba(255,255,0,0.3);
       transform: translate(-50%, -50%); transition: left 60ms, top 60ms;
     }
+    #browser-tooltips {
+      position: absolute; inset: 0; pointer-events: none; z-index: 105;
+    }
+    .browser-tooltip-rect {
+      position: absolute; border: 3px solid #ff0; border-radius: 6px;
+      background: rgba(255, 255, 0, 0.08); pointer-events: none;
+      animation: tooltip-pulse 2s ease-in-out infinite;
+    }
+    .browser-tooltip-rect.vertical { border-style: dashed; }
+    @keyframes tooltip-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+    #browser-tooltip-text {
+      color: #ff0; font: 14px -apple-system, sans-serif; padding: 8px 16px;
+      text-align: center; background: rgba(0,0,0,0.7); border-radius: 0 0 8px 8px;
+      max-width: 90vw; margin: 0 auto;
+    }
+    #browser-tooltip-nav {
+      display: flex; justify-content: center; gap: 12px; padding: 4px 0;
+    }
+    #browser-tooltip-nav button { font-size: 12px; padding: 3px 10px; }
     #browser-hint {
       color: #888; font: 12px ui-monospace, monospace; padding: 6px 0; text-align: center;
     }
@@ -57,7 +76,16 @@
       <span class="url" id="browser-url"></span>
       <button id="browser-close" title="Close (Escape)">✕ Close</button>
     </div>
-    <iframe id="browser-frame" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
+    <div style="position:relative; width:90vw; max-width:1200px;">
+      <iframe id="browser-frame" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
+      <div id="browser-tooltips"></div>
+    </div>
+    <div id="browser-tooltip-text" style="display:none"></div>
+    <div id="browser-tooltip-nav" style="display:none">
+      <button id="tooltip-prev">Prev</button>
+      <span id="tooltip-counter"></span>
+      <button id="tooltip-next">Next</button>
+    </div>
     <div id="browser-hint"></div>
   </div>
   <div id="browser-cursor"></div>
@@ -220,8 +248,45 @@
     let browserActive = false;
     let historyStack = [];
 
+    const tooltipContainer = document.getElementById('browser-tooltips');
+    const tooltipText = document.getElementById('browser-tooltip-text');
+    const tooltipNav = document.getElementById('browser-tooltip-nav');
+    const tooltipCounter = document.getElementById('tooltip-counter');
+    let tooltips = [];
+    let currentTooltip = -1;
+
+    function showTooltip(idx) {
+      tooltipContainer.innerHTML = '';
+      if (idx < 0 || idx >= tooltips.length) {
+        tooltipText.style.display = 'none';
+        tooltipNav.style.display = 'none';
+        return;
+      }
+      currentTooltip = idx;
+      const t = tooltips[idx];
+      const rect = document.createElement('div');
+      rect.className = 'browser-tooltip-rect' + (t.orientation === 'vertical' ? ' vertical' : '');
+      rect.style.left = t.x + '%';
+      rect.style.top = t.y + '%';
+      rect.style.width = t.width + '%';
+      rect.style.height = t.height + '%';
+      tooltipContainer.appendChild(rect);
+      tooltipText.textContent = t.text;
+      tooltipText.style.display = 'block';
+      tooltipCounter.textContent = (idx + 1) + ' / ' + tooltips.length;
+      tooltipNav.style.display = tooltips.length > 1 ? 'flex' : 'none';
+    }
+
+    document.getElementById('tooltip-prev').addEventListener('click', function() {
+      if (currentTooltip > 0) showTooltip(currentTooltip - 1);
+    });
+    document.getElementById('tooltip-next').addEventListener('click', function() {
+      if (currentTooltip < tooltips.length - 1) showTooltip(currentTooltip + 1);
+    });
+
     // Public API: call from WASM or JS to open a URL in the overlay.
-    window.openGameBrowser = function(url) {
+    // Optional second arg: array of tooltip objects [{text, x, y, width, height, orientation}]
+    window.openGameBrowser = function(url, tips) {
       frame.src = url;
       urlBar.textContent = url;
       historyStack = [url];
@@ -232,6 +297,14 @@
       cursor.style.display = 'block';
       cursor.style.left = cursorX + 'px';
       cursor.style.top = cursorY + 'px';
+      tooltips = tips || [];
+      if (tooltips.length > 0) {
+        showTooltip(0);
+      } else {
+        tooltipContainer.innerHTML = '';
+        tooltipText.style.display = 'none';
+        tooltipNav.style.display = 'none';
+      }
       updateHint();
     };
 
@@ -240,7 +313,11 @@
       frame.src = 'about:blank';
       cursor.style.display = 'none';
       browserActive = false;
-      // Refocus the game canvas
+      tooltipContainer.innerHTML = '';
+      tooltipText.style.display = 'none';
+      tooltipNav.style.display = 'none';
+      tooltips = [];
+      currentTooltip = -1;
       document.getElementById('glcanvas')?.focus();
     };
 
@@ -354,12 +431,30 @@
     const origWarn = console.warn.bind(console);
     console.warn = function(...args) {
       const msg = args.join(' ');
+      // URL with tooltips: GAME_OPEN_URL_TIPS:<url>|<json>
+      const tipsPrefix = 'GAME_OPEN_URL_TIPS:';
+      const tipsIdx = msg.indexOf(tipsPrefix);
+      if (tipsIdx >= 0) {
+        const rest = msg.substring(tipsIdx + tipsPrefix.length).trim();
+        const pipe = rest.indexOf('|');
+        if (pipe > 0) {
+          const url = rest.substring(0, pipe);
+          try {
+            const tips = JSON.parse(rest.substring(pipe + 1));
+            window.openGameBrowser(url, tips);
+          } catch(e) {
+            window.openGameBrowser(url);
+          }
+        }
+        return;
+      }
+      // URL without tooltips: GAME_OPEN_URL:<url>
       const prefix = 'GAME_OPEN_URL:';
       const idx = msg.indexOf(prefix);
       if (idx >= 0) {
         const url = msg.substring(idx + prefix.length).trim();
         if (url) window.openGameBrowser(url);
-        return; // don't log the magic line
+        return;
       }
       origWarn(...args);
     };

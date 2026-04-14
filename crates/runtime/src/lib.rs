@@ -334,6 +334,25 @@ fn set_virtual_camera() {
 /// we just log the URL and the host page can handle it via the broader
 /// runtime integration (future enhancement). No unresolved imports → no
 /// destabilizing the wasm module like the old `sapp_js_eval` approach did.
+fn open_url_with_tooltips(url: &str, tooltips: &[game_manifest::Tooltip]) {
+    if tooltips.is_empty() {
+        open_url(url);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Native: just open the URL, tooltips are browser-only.
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Encode tooltips as JSON in the magic prefix so the host page
+        // can parse and render them.
+        let tips_json = serde_json::to_string(tooltips).unwrap_or_default();
+        macroquad::logging::warn!("GAME_OPEN_URL_TIPS:{}|{}", url, tips_json);
+    }
+}
+
 fn open_url(url: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -2052,8 +2071,8 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
             };
         }
         ActivityKind::See(target) => match target {
-            SeeTarget::Url { url, caption: _ } => {
-                open_url(url);
+            SeeTarget::Url { url, tooltips, .. } => {
+                open_url_with_tooltips(url, tooltips);
                 s.completed_activities.insert(act.id.clone());
             }
             SeeTarget::Image { image, caption } => {

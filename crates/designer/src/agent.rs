@@ -398,9 +398,34 @@ async fn dispatch(
                 }
             }
             // Miss → route to the MCP server, then memorize the result.
+            // For character sprites, ensure the prompt requests a transparent
+            // background so they composite correctly in-game.
+            let mut patched_input = input.clone();
+            if name == "generate_sprite" {
+                if let Some(p) = patched_input.get("prompt").and_then(|v| v.as_str()) {
+                    let lower = p.to_lowercase();
+                    if !lower.contains("transparent") && !lower.contains("no background") {
+                        let enhanced = format!(
+                            "{p}. Isolated on a plain transparent background with no scene or backdrop."
+                        );
+                        patched_input["prompt"] = serde_json::Value::String(enhanced);
+                    }
+                }
+            }
+            // SFX must be very short — 1 second max. Append duration guidance.
+            if name == "generate_sfx" {
+                if let Some(p) = patched_input.get("prompt").and_then(|v| v.as_str()) {
+                    if !p.to_lowercase().contains("1 second") && !p.to_lowercase().contains("very short") {
+                        let enhanced = format!(
+                            "{p}. Very short sound effect, maximum 1 second duration."
+                        );
+                        patched_input["prompt"] = serde_json::Value::String(enhanced);
+                    }
+                }
+            }
             let client = match kind {
-                AssetKind::Sprite => sprite.call(name, input.clone()).await?,
-                AssetKind::Music | AssetKind::Sfx => music.call(name, input.clone()).await?,
+                AssetKind::Sprite => sprite.call(name, patched_input).await?,
+                AssetKind::Music | AssetKind::Sfx => music.call(name, patched_input).await?,
             };
             if !id.is_empty() {
                 if let Some(file) = extract_filename(&client) {

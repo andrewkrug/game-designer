@@ -64,7 +64,7 @@ The brief (when present) has pitch, setting/vibe, an *AVOID* anti-prompt, a cast
 
 Each tool REQUIRES arguments. Never call a tool with an empty object `{}`.
 
-- `generate_sprite` — REQUIRED: `prompt` (describe the sprite), `save_as` (short snake_case filename, no extension). Optional: `style` (default `"pixel-art"`), `aspect_ratio` (default `"1:1"`).
+- `generate_sprite` — REQUIRED: `prompt` (describe the sprite), `save_as` (short snake_case filename, no extension). Optional: `style` (default `"pixel-art"`), `aspect_ratio` (default `"1:1"`). **IMPORTANT**: Always include "on a transparent background" or "with no background, isolated on transparency" in the prompt for character, enemy, collectible, and activity trigger sprites. Only landscape/background sprites should have a background scene.
 - `generate_landscape` — REQUIRED: `prompt`, `save_as`. Optional: `style`, `aspect_ratio` (default `"16:9"`), `resolution`.
 - `generate_sprite_sheet` — REQUIRED: `prompt`, `animation` (e.g. `"walk-cycle"`), `save_as`. Optional: `frames`, `style`.
 - `generate_music` — REQUIRED: `prompt`, `save_as`. Optional: `duration_seconds`.

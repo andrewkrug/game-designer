@@ -830,6 +830,7 @@ async fn post_world_map_new(State(s): State<AppState>) -> impl IntoResponse {
             y: 240.0,
             icon: None,
             initially_unlocked: i == 0,
+            blocking: true,
         });
     }
     let paths: Vec<[usize; 2]> = (0..nodes.len().saturating_sub(1))

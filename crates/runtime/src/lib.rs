@@ -415,7 +415,7 @@ impl WorldMapState {
             }
         }
         let start = &world_map.nodes[world_map.start_node];
-        Self {
+        let mut s = Self {
             current_node: world_map.start_node,
             cleared: std::collections::HashSet::new(),
             unlocked,
@@ -430,17 +430,46 @@ impl WorldMapState {
             edit_cursor_y: vh() * 0.5,
             force_layout_active: false,
             node_positions: world_map.nodes.iter().map(|n| (n.x, n.y)).collect(),
+        };
+        // Propagate unlocks from initially unlocked non-blocking nodes.
+        let initial: Vec<usize> = s.unlocked.iter().copied().collect();
+        for ni in initial {
+            if !world_map.nodes[ni].blocking {
+                s.cleared.insert(ni);
+                s.propagate_unlocks(ni, world_map);
+            }
         }
+        s
     }
 
     fn mark_cleared(&mut self, node_idx: usize, world_map: &WorldMap) {
         self.cleared.insert(node_idx);
-        for path in &world_map.paths {
-            if path[0] == node_idx {
-                self.unlocked.insert(path[1]);
-            }
-            if path[1] == node_idx {
-                self.unlocked.insert(path[0]);
+        self.propagate_unlocks(node_idx, world_map);
+    }
+
+    /// Unlock neighbors of a node, and if any newly unlocked node is
+    /// non-blocking, recursively unlock its neighbors too.
+    fn propagate_unlocks(&mut self, node_idx: usize, world_map: &WorldMap) {
+        let mut to_check = vec![node_idx];
+        while let Some(ni) = to_check.pop() {
+            for path in &world_map.paths {
+                let neighbor = if path[0] == ni {
+                    Some(path[1])
+                } else if path[1] == ni {
+                    Some(path[0])
+                } else {
+                    None
+                };
+                if let Some(n) = neighbor {
+                    if !self.unlocked.contains(&n) {
+                        self.unlocked.insert(n);
+                        // Non-blocking nodes auto-propagate unlocks
+                        if !world_map.nodes[n].blocking {
+                            self.cleared.insert(n); // auto-clear non-blocking
+                            to_check.push(n);
+                        }
+                    }
+                }
             }
         }
     }

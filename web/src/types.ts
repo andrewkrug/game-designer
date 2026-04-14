@@ -55,6 +55,9 @@ export interface MapNode {
   x: number; y: number;
   icon?: string | null;
   initially_unlocked?: boolean;
+  /** When true (default), must be completed to unlock connected nodes.
+   *  When false, connected nodes unlock as soon as this node is reachable. */
+  blocking?: boolean;
   level_id?: string;
   activity_id?: string;
 }

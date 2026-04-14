@@ -87,6 +87,16 @@ pub struct MapNode {
     /// Whether this node is unlocked from the start.
     #[serde(default)]
     pub initially_unlocked: bool,
+    /// Whether this node blocks progression. When true (default), the node
+    /// must be completed before connected nodes unlock. When false, connected
+    /// nodes unlock immediately when this node becomes reachable (the node
+    /// is still playable but not required for progression).
+    #[serde(default = "default_blocking")]
+    pub blocking: bool,
+}
+
+fn default_blocking() -> bool {
+    true
 }
 
 /// What a map node links to — either a side-scroller level or a standalone

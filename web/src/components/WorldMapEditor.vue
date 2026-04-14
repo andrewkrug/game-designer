@@ -233,6 +233,19 @@ onBeforeUnmount(() => {
   forceLayout.value = false;
 });
 
+const landscapeAssets = computed(() => {
+  if (!chat.manifest) return [];
+  return Object.entries(chat.manifest.assets.sprites)
+    .filter(([k]) => k.startsWith('bg_') || k.includes('landscape') || k.includes('map') || k.includes('world'))
+    .map(([k, v]) => ({ key: k, file: v }));
+});
+
+function setMapBg(key: string) {
+  if (!wm.value) return;
+  wm.value.background_image = key || null;
+  debouncedSave();
+}
+
 // --- Node property changes ---
 function updateNodeProp(i: number, key: string, value: any) {
   if (!wm.value) return;
@@ -267,6 +280,10 @@ function setNodeType(i: number, type: 'level' | 'activity') {
         {{ addingPath !== null ? 'Cancel Path' : '+ Path' }}
       </button>
       <button @click="curvedPaths = !curvedPaths">{{ curvedPaths ? 'Straight' : 'Curved' }}</button>
+      <select class="bg-select" :value="wm.background_image || ''" @change="setMapBg(($event.target as HTMLSelectElement).value)">
+        <option value="">No background</option>
+        <option v-for="a in landscapeAssets" :key="a.key" :value="a.key">{{ a.key }}</option>
+      </select>
       <span class="muted" v-if="addingPath !== null">Click two nodes to connect</span>
       <span class="spacer"></span>
       <button @click="fullscreen = !fullscreen">{{ fullscreen ? 'Collapse' : 'Expand' }}</button>
@@ -306,7 +323,8 @@ function setNodeType(i: number, type: 'level' | 'activity') {
         @mousedown.stop="onNodeMouseDown(i, $event)"
         @click.stop="addingPath !== null ? finishPath(i) : (selected = i)"
       >
-        <circle :r="NODE_R" :fill="nodeColor(i)" stroke="#000" stroke-width="2" />
+        <circle :r="NODE_R" :fill="nodeColor(i)" stroke="#000" stroke-width="2"
+          :stroke-dasharray="node.blocking === false ? '4 3' : 'none'" />
         <text v-if="i === wm.start_node" y="5" text-anchor="middle" font-size="14" font-weight="bold" fill="#000">S</text>
         <text v-else-if="node.activity_id" y="5" text-anchor="middle" font-size="12" fill="#000">?</text>
         <text :y="NODE_R + 14" text-anchor="middle" font-size="11" fill="#fff" class="node-label">{{ node.label }}</text>
@@ -338,6 +356,7 @@ function setNodeType(i: number, type: 'level' | 'activity') {
         <option v-for="a in chat.manifest?.activities" :key="a.id" :value="a.id">{{ a.title || a.id }}</option>
       </select>
       <label><input type="checkbox" :checked="wm.nodes[selected].initially_unlocked" @change="updateNodeProp(selected!, 'initially_unlocked', ($event.target as HTMLInputElement).checked)" /> Initially unlocked</label>
+      <label><input type="checkbox" :checked="wm.nodes[selected].blocking !== false" @change="updateNodeProp(selected!, 'blocking', ($event.target as HTMLInputElement).checked)" /> Blocking (must complete to progress)</label>
 
       <div class="path-list" v-if="wm.paths.length">
         <label>Paths</label>
@@ -363,6 +382,7 @@ function setNodeType(i: number, type: 'level' | 'activity') {
 .map-toolbar button.active { background: var(--accent); color: #000; border-color: var(--accent); }
 .map-toolbar .spacer { flex: 1; }
 .map-toolbar .muted { font-size: 11px; color: var(--muted); }
+.map-toolbar .bg-select { font-size: 11px; padding: 2px 6px; max-width: 140px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
 .map-svg {
   width: 100%; aspect-ratio: 640/480; border: 1px solid var(--border);
   border-radius: 8px; cursor: crosshair; user-select: none;

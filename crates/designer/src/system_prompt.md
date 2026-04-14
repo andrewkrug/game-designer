@@ -72,10 +72,19 @@ Games with 3+ levels can include a `world_map` for node-based level selection in
 
 - **Positions** are in virtual pixels (viewport is 480px tall, width ~640-853px depending on aspect ratio). Place nodes within (40, 40)–(600, 440).
 - **Paths** are bidirectional edges as index pairs into `nodes`.
-- **start_node** (default 0) is always unlocked. Completing a level unlocks all connected nodes.
+- **start_node** (default 0) is always unlocked. Completing a node unlocks all connected nodes.
 - **initially_unlocked** can unlock extra starting nodes for branching paths.
-- Generate a `generate_landscape` for the map background and wire it into `background_image`.
+- Generate a `generate_landscape` for the map background.
 - Omit `world_map` entirely for 1–2 level games or when linear flow is preferred.
+
+**Node types**: each node links to either a **level** or a standalone **activity**:
+
+```json
+{ "level_id": "level_1", "label": "Town Square", "x": 120, "y": 300 }
+{ "activity_id": "bread_quiz", "label": "Bread Quiz", "x": 200, "y": 250 }
+```
+
+Activity nodes open the activity overlay directly from the map — no side-scroller needed. Use these for pure educational content (quizzes, lessons, images, quests). Mix activity and level nodes on the same map for variety.
 
 # Activity kinds
 

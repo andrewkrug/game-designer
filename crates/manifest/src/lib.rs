@@ -72,8 +72,9 @@ fn default_map_bg() -> String {
 /// A single location on the overworld map.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapNode {
-    /// The `Level::id` this node opens when the player enters it.
-    pub level_id: String,
+    /// What happens when the player enters this node.
+    #[serde(flatten)]
+    pub content: MapNodeContent,
     /// Display label on the map.
     #[serde(default)]
     pub label: String,
@@ -86,6 +87,18 @@ pub struct MapNode {
     /// Whether this node is unlocked from the start.
     #[serde(default)]
     pub initially_unlocked: bool,
+}
+
+/// What a map node links to — either a side-scroller level or a standalone
+/// activity (learn/see/do/ask).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MapNodeContent {
+    /// A full side-scroller level.
+    Level { level_id: String },
+    /// A standalone activity — the player completes it directly from the
+    /// map without entering a side-scroller.
+    Activity { activity_id: String },
 }
 
 /// The two ways a `See` activity can present visual content to the player.

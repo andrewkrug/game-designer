@@ -5,8 +5,8 @@
 //! vertically to the tile grid. Y+ is down.
 
 use game_manifest::{
-    Activity, ActivityKind, Behavior, Entity, GameManifest, Level, LoadTiming, QuestLogEntry,
-    SeeTarget, WorldMap,
+    Activity, ActivityKind, Behavior, Entity, GameManifest, Level, LoadTiming, MapNodeContent,
+    QuestLogEntry, SeeTarget, WorldMap,
 };
 use macroquad::audio::{
     PlaySoundParams, Sound, load_sound, play_sound, stop_sound,
@@ -361,6 +361,9 @@ enum Phase {
     MissionComplete { started: f64 },
     /// Terminal failure — auto-restarts after a hold.
     GameOver { started: f64 },
+    /// Activity opened directly from the world map (not inside a level).
+    /// When the overlay is dismissed, returns to the map with the node cleared.
+    MapActivity { node_idx: usize },
 }
 
 // ============================================================================
@@ -787,19 +790,32 @@ pub async fn run() {
                         audio.play_sfx(&manifest, SfxSlot::UiConfirm);
                     }
 
-                    // Enter level
+                    // Enter node
                     let enter = is_key_pressed(KeyCode::Enter)
                         || is_key_pressed(KeyCode::Space)
                         || is_key_pressed(KeyCode::A);
                     if enter {
                         let node = &world_map.nodes[ms.current_node];
-                        if let Some(idx) = level_idx_by_id(&manifest, &node.level_id) {
-                            audio.stop_all_music();
-                            phase = Phase::LoadScreen {
-                                level_idx: idx,
-                                started: get_time(),
-                                assets_ready: true,
-                            };
+                        match &node.content {
+                            MapNodeContent::Level { level_id } => {
+                                if let Some(idx) = level_idx_by_id(&manifest, level_id) {
+                                    audio.stop_all_music();
+                                    phase = Phase::LoadScreen {
+                                        level_idx: idx,
+                                        started: get_time(),
+                                        assets_ready: true,
+                                    };
+                                }
+                            }
+                            MapNodeContent::Activity { activity_id } => {
+                                // Open the activity overlay directly from the map.
+                                if let Some(act) = find_activity(&manifest, activity_id) {
+                                    open_activity_overlay(&mut state, act);
+                                    phase = Phase::MapActivity {
+                                        node_idx: ms.current_node,
+                                    };
+                                }
+                            }
                         }
                     }
                 }
@@ -887,7 +903,9 @@ pub async fn run() {
                         let ms = map_state.as_mut().unwrap();
                         ms.score += state.score;
                         let level_id = &manifest.mission.levels[*level_idx].id;
-                        if let Some(ni) = world_map.nodes.iter().position(|n| n.level_id == *level_id) {
+                        if let Some(ni) = world_map.nodes.iter().position(|n| {
+                            matches!(&n.content, MapNodeContent::Level { level_id: lid } if lid == level_id)
+                        }) {
                             ms.mark_cleared(ni, world_map);
                         }
                         if ms.cleared.len() == world_map.nodes.len() {
@@ -951,6 +969,34 @@ pub async fn run() {
                             started: get_time(),
                             assets_ready: true,
                         };
+                    }
+                }
+            }
+            Phase::MapActivity { node_idx } => {
+                // Draw the world map as a backdrop, dimmed.
+                let world_map = manifest.world_map.as_ref().unwrap();
+                let ms = map_state.as_ref().unwrap();
+                draw_world_map(world_map, ms, &sprites);
+                draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(0.0, 0.0, 0.0, 0.4));
+
+                // Draw and update the activity overlay.
+                set_virtual_camera();
+                update_overlay(&mut state, &manifest, &mut audio);
+                draw_overlay(&state.overlay, &sprites);
+
+                // When the overlay is dismissed (returns to Overlay::None),
+                // mark the node as cleared and return to the world map.
+                if matches!(state.overlay, Overlay::None) {
+                    let ni = *node_idx;
+                    let ms = map_state.as_mut().unwrap();
+                    ms.mark_cleared(ni, world_map);
+                    ms.score += state.score;
+                    state.score = 0;
+                    if ms.cleared.len() == world_map.nodes.len() {
+                        audio.play_sfx(&manifest, SfxSlot::MissionComplete);
+                        phase = Phase::MissionComplete { started: get_time() };
+                    } else {
+                        phase = Phase::WorldMap;
                     }
                 }
             }
@@ -1719,6 +1765,12 @@ fn update(
 
 fn aabb(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> bool {
     ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+}
+
+/// Open an activity overlay directly (from the world map, not in-game).
+/// Delegates to trigger_activity which sets the overlay state.
+fn open_activity_overlay(s: &mut GameState, act: &Activity) {
+    trigger_activity(s, act);
 }
 
 fn trigger_activity(s: &mut GameState, act: &Activity) {

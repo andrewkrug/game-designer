@@ -391,6 +391,8 @@ struct WorldMapState {
     player_y: f32,
     moving_to: Option<MoveAnim>,
     score: i32,
+    /// Testing mode: all nodes unlocked, can jump to any level.
+    testing: bool,
 }
 
 impl WorldMapState {
@@ -411,6 +413,7 @@ impl WorldMapState {
             player_y: start.y,
             moving_to: None,
             score: 0,
+            testing: false,
         }
     }
 
@@ -438,7 +441,7 @@ impl WorldMapState {
                 None
             };
             if let Some(n) = neighbor {
-                if self.unlocked.contains(&n) {
+                if self.testing || self.unlocked.contains(&n) {
                     out.push(n);
                 }
             }
@@ -737,6 +740,16 @@ pub async fn run() {
 
                 if let Some(k) = world_map.music.as_deref() {
                     audio.play_music(k);
+                }
+
+                // T key toggles testing mode (all nodes unlocked)
+                if is_key_pressed(KeyCode::T) {
+                    ms.testing = !ms.testing;
+                    if ms.testing {
+                        for i in 0..world_map.nodes.len() {
+                            ms.unlocked.insert(i);
+                        }
+                    }
                 }
 
                 // Animate player movement between nodes
@@ -1263,11 +1276,18 @@ fn draw_world_map(
     draw_circle_lines(ms.player_x, ms.player_y, 8.0, 2.0, BLACK);
 
     // HUD
-    let hint = btn(
-        "Arrows to move  ·  Enter to play",
+    let mut hint = btn(
+        "Arrows to move  ·  Enter to play  ·  T: test mode",
         "D-pad to move  ·  A to play",
     );
-    draw_centered_text(&hint, vh() - 30.0, 16.0, Color::new(1.0, 1.0, 1.0, 0.7));
+    if ms.testing {
+        hint = format!("[TESTING] {}  ·  T: exit test mode", hint);
+    }
+    draw_centered_text(&hint, vh() - 30.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.7));
+
+    if ms.testing {
+        draw_text("TESTING MODE", vw() - 180.0, 28.0, 22.0, Color::new(1.0, 0.3, 0.3, 0.9));
+    }
 
     if ms.score > 0 {
         draw_text(&format!("SCORE {}", ms.score), 16.0, 28.0, 24.0, WHITE);

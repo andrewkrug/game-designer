@@ -15,11 +15,53 @@
       pointer-events: none;
     }
     .gp-status.connected { color: #5fd07f; }
+    /* In-game browser overlay */
+    #browser-overlay {
+      display: none; position: fixed; inset: 0; z-index: 100;
+      background: rgba(0,0,0,0.85);
+      flex-direction: column; align-items: center; justify-content: center;
+    }
+    #browser-overlay.active { display: flex; }
+    #browser-bar {
+      display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+      background: #1a1e2e; border-bottom: 1px solid #333; width: 90vw; max-width: 1200px;
+      border-radius: 12px 12px 0 0; font: 13px ui-monospace, monospace; color: #aaa;
+    }
+    #browser-bar .url { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #browser-bar button { font: inherit; background: #2a2e3e; color: #ccc; border: 1px solid #444;
+      border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+    #browser-bar button:hover { background: #3a3e4e; }
+    #browser-frame {
+      width: 90vw; max-width: 1200px; height: 75vh;
+      border: none; border-radius: 0 0 12px 12px; background: #fff;
+    }
+    #browser-cursor {
+      display: none; position: fixed; z-index: 110; pointer-events: none;
+      width: 20px; height: 20px; border-radius: 50%;
+      border: 2px solid #ff0; background: rgba(255,255,0,0.3);
+      transform: translate(-50%, -50%); transition: left 60ms, top 60ms;
+    }
+    #browser-hint {
+      color: #888; font: 12px ui-monospace, monospace; padding: 6px 0; text-align: center;
+    }
   </style>
 </head>
 <body>
   <canvas id="glcanvas" tabindex="1" width="800" height="480"></canvas>
   <div class="gp-status" id="gp-status">no gamepad</div>
+
+  <!-- In-game browser overlay for See/URL activities -->
+  <div id="browser-overlay">
+    <div id="browser-bar">
+      <button id="browser-back" title="Back (B)">← Back</button>
+      <span class="url" id="browser-url"></span>
+      <button id="browser-close" title="Close (Escape)">✕ Close</button>
+    </div>
+    <iframe id="browser-frame" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
+    <div id="browser-hint"></div>
+  </div>
+  <div id="browser-cursor"></div>
+
   <script src="mq_js_bundle.js"></script>
   <script>load("runtime.wasm");</script>
 
@@ -151,6 +193,175 @@
     });
 
     requestAnimationFrame(poll);
+  })();
+  </script>
+
+  <!--
+    In-game browser controller.
+    - openGameBrowser(url) shows the iframe overlay
+    - Gamepad: D-pad scrolls, A clicks at cursor, B goes back, Start closes
+    - Keyboard: arrows scroll, Enter clicks, Escape closes
+    - The iframe shares the browser session (cookies, auth) since it's
+      same-origin or cross-origin depending on the URL.
+  -->
+  <script>
+  (function() {
+    const overlay = document.getElementById('browser-overlay');
+    const frame = document.getElementById('browser-frame');
+    const urlBar = document.getElementById('browser-url');
+    const cursor = document.getElementById('browser-cursor');
+    const hint = document.getElementById('browser-hint');
+    const btnBack = document.getElementById('browser-back');
+    const btnClose = document.getElementById('browser-close');
+
+    let cursorX = window.innerWidth / 2;
+    let cursorY = window.innerHeight / 2;
+    let browserActive = false;
+    let historyStack = [];
+
+    // Public API: call from WASM or JS to open a URL in the overlay.
+    window.openGameBrowser = function(url) {
+      frame.src = url;
+      urlBar.textContent = url;
+      historyStack = [url];
+      overlay.classList.add('active');
+      browserActive = true;
+      cursorX = window.innerWidth / 2;
+      cursorY = window.innerHeight / 2;
+      cursor.style.display = 'block';
+      cursor.style.left = cursorX + 'px';
+      cursor.style.top = cursorY + 'px';
+      updateHint();
+    };
+
+    window.closeGameBrowser = function() {
+      overlay.classList.remove('active');
+      frame.src = 'about:blank';
+      cursor.style.display = 'none';
+      browserActive = false;
+      // Refocus the game canvas
+      document.getElementById('glcanvas')?.focus();
+    };
+
+    window.isGameBrowserOpen = function() { return browserActive; };
+
+    function updateHint() {
+      if (window._gamepad_active) {
+        hint.textContent = 'D-pad: scroll · A: click · B: back · Start: close';
+      } else {
+        hint.textContent = 'Arrows: scroll · Enter: click · Backspace: back · Escape: close';
+      }
+    }
+
+    btnClose.addEventListener('click', window.closeGameBrowser);
+    btnBack.addEventListener('click', function() {
+      if (historyStack.length > 1) {
+        historyStack.pop();
+        frame.src = historyStack[historyStack.length - 1];
+        urlBar.textContent = frame.src;
+      } else {
+        window.closeGameBrowser();
+      }
+    });
+
+    // Keyboard controls when browser is active
+    document.addEventListener('keydown', function(e) {
+      if (!browserActive) return;
+      if (e.key === 'Escape') { e.preventDefault(); window.closeGameBrowser(); }
+      if (e.key === 'Backspace') { e.preventDefault(); btnBack.click(); }
+
+      // Arrow keys move cursor + scroll
+      const STEP = 20;
+      const SCROLL = 60;
+      if (e.key === 'ArrowUp') { cursorY -= STEP; frame.contentWindow?.scrollBy(0, -SCROLL); }
+      if (e.key === 'ArrowDown') { cursorY += STEP; frame.contentWindow?.scrollBy(0, SCROLL); }
+      if (e.key === 'ArrowLeft') { cursorX -= STEP; frame.contentWindow?.scrollBy(-SCROLL, 0); }
+      if (e.key === 'ArrowRight') { cursorX += STEP; frame.contentWindow?.scrollBy(SCROLL, 0); }
+      cursorX = Math.max(0, Math.min(window.innerWidth, cursorX));
+      cursorY = Math.max(0, Math.min(window.innerHeight, cursorY));
+      cursor.style.left = cursorX + 'px';
+      cursor.style.top = cursorY + 'px';
+
+      // Enter = click at cursor position
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        try {
+          const el = document.elementFromPoint(cursorX, cursorY);
+          if (el && el !== overlay && el !== frame) {
+            el.click();
+          } else {
+            // Click inside iframe
+            const rect = frame.getBoundingClientRect();
+            const fx = cursorX - rect.left;
+            const fy = cursorY - rect.top;
+            frame.contentWindow?.document?.elementFromPoint(fx, fy)?.click();
+          }
+        } catch(err) { /* cross-origin, can't click inside */ }
+      }
+    });
+
+    // Gamepad controls for browser overlay (runs alongside the main gamepad bridge)
+    function pollBrowser() {
+      if (!browserActive) { requestAnimationFrame(pollBrowser); return; }
+      const pads = navigator.getGamepads?.() || [];
+      const pad = Array.from(pads).find(Boolean);
+      if (!pad) { requestAnimationFrame(pollBrowser); return; }
+
+      const DEAD = 0.3;
+      const CURSOR_SPEED = 5;
+      const SCROLL_SPEED = 4;
+
+      // Left stick / D-pad → cursor movement + scroll
+      const lx = pad.axes[0] ?? 0;
+      const ly = pad.axes[1] ?? 0;
+      if (Math.abs(lx) > DEAD) cursorX += lx * CURSOR_SPEED;
+      if (Math.abs(ly) > DEAD) cursorY += ly * CURSOR_SPEED;
+
+      // D-pad buttons for scroll
+      if (pad.buttons[12]?.pressed) { cursorY -= CURSOR_SPEED; frame.contentWindow?.scrollBy(0, -SCROLL_SPEED); }
+      if (pad.buttons[13]?.pressed) { cursorY += CURSOR_SPEED; frame.contentWindow?.scrollBy(0, SCROLL_SPEED); }
+      if (pad.buttons[14]?.pressed) { cursorX -= CURSOR_SPEED; frame.contentWindow?.scrollBy(-SCROLL_SPEED, 0); }
+      if (pad.buttons[15]?.pressed) { cursorX += CURSOR_SPEED; frame.contentWindow?.scrollBy(SCROLL_SPEED, 0); }
+
+      cursorX = Math.max(0, Math.min(window.innerWidth, cursorX));
+      cursorY = Math.max(0, Math.min(window.innerHeight, cursorY));
+      cursor.style.left = cursorX + 'px';
+      cursor.style.top = cursorY + 'px';
+
+      // A button (btn 0) = click
+      if (pad.buttons[0]?.pressed) {
+        try {
+          const rect = frame.getBoundingClientRect();
+          const fx = cursorX - rect.left;
+          const fy = cursorY - rect.top;
+          frame.contentWindow?.document?.elementFromPoint(fx, fy)?.click();
+        } catch(e) {}
+      }
+      // B button (btn 1) = back
+      if (pad.buttons[1]?.pressed) btnBack.click();
+      // Start (btn 9) = close
+      if (pad.buttons[9]?.pressed) window.closeGameBrowser();
+
+      updateHint();
+      requestAnimationFrame(pollBrowser);
+    }
+    requestAnimationFrame(pollBrowser);
+
+    // Intercept WASM console output for URL open commands.
+    // macroquad's warn!() goes through console.warn. We monkey-patch it
+    // to catch the magic prefix "GAME_OPEN_URL:".
+    const origWarn = console.warn.bind(console);
+    console.warn = function(...args) {
+      const msg = args.join(' ');
+      const prefix = 'GAME_OPEN_URL:';
+      const idx = msg.indexOf(prefix);
+      if (idx >= 0) {
+        const url = msg.substring(idx + prefix.length).trim();
+        if (url) window.openGameBrowser(url);
+        return; // don't log the magic line
+      }
+      origWarn(...args);
+    };
   })();
   </script>
 </body>

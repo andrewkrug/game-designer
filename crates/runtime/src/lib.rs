@@ -337,8 +337,10 @@ fn open_url(url: &str) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        macroquad::logging::info!("See activity URL (open manually): {}", url);
-        let _ = url;
+        // Log with a magic prefix that the host page's JS intercepts to
+        // open the in-game browser overlay. This avoids needing direct
+        // JS FFI bindings.
+        macroquad::logging::warn!("GAME_OPEN_URL:{}", url);
     }
 }
 

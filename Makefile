@@ -4,8 +4,8 @@
         web web-dev serve studio test-web test-web-headed test-battle
 
 # --- Locations ---
-SPRITE_GENERATOR_BIN ?= /Users/krug/workspace/sprite-generator/target/release/sprite-generator
-MUSIC_GENERATOR_BIN  ?= /Users/krug/workspace/8bit-music-generator/target/release/music-generator
+SPRITE_GENERATOR_BIN ?= /Users/andrew.krug/workspace/sprite-generator/target/release/sprite-generator
+MUSIC_GENERATOR_BIN  ?= /Users/andrew.krug/workspace/8bit-music-generator/target/release/music-generator
 
 # --- Inputs ---
 OUT         ?= dist
@@ -106,8 +106,8 @@ mcp-check:
 	@echo "ok: both MCP binaries present"
 
 mcp-build:
-	cargo build --release --manifest-path /Users/krug/workspace/sprite-generator/Cargo.toml
-	cargo build --release --manifest-path /Users/krug/workspace/8bit-music-generator/Cargo.toml
+	cargo build --release --manifest-path /Users/andrew.krug/workspace/sprite-generator/Cargo.toml
+	cargo build --release --manifest-path /Users/andrew.krug/workspace/8bit-music-generator/Cargo.toml
 
 mcp-sprite:
 	$(SPRITE_GENERATOR_BIN)
@@ -176,6 +176,14 @@ docker-run:
 		-e ANTHROPIC_API_KEY -e GEMINI_API_KEY \
 		-v "$$PWD/$(OUT):/out" \
 		$(IMAGE) run --prompt $(PROMPT) --out /out
+
+# Play the built game directly from dist/ without the full designer server.
+# Spins up a lightweight Python HTTP server and opens the browser.
+play:
+	@test -f $(OUT)/runtime.wasm || { echo "No built game in $(OUT)/. Run 'make build' first, or 'make serve' to design one."; exit 1; }
+	@echo "\n  Playing from $(OUT)/  →  http://127.0.0.1:8080\n"
+	@open http://127.0.0.1:8080 2>/dev/null || true
+	@cd $(OUT) && python3 -m http.server 8080
 
 clean:
 	cargo clean

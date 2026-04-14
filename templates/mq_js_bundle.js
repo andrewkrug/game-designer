@@ -13,7 +13,7 @@ const version = "0.4.0";
 const canvas = document.querySelector("#glcanvas");
 const gl = canvas.getContext("webgl2");
 if (gl === null) {
-    alert("Unable to initialize WebGL. Your browser or machine may not support it.");
+    console.error("Unable to initialize WebGL. Your browser or machine may not support it.");
 }
 
 var clipboard = null;
@@ -37,7 +37,7 @@ document.exitPointerLock = document.exitPointerLock ||
 
 function assert(flag, message) {
     if (flag == false) {
-        alert(message)
+        console.error("[mq assert]", message);
     }
 }
 
@@ -51,7 +51,7 @@ function acquireVertexArrayObjectExtension(ctx) {
         ctx['isVertexArray'] = function (vao) { return ext['isVertexArrayOES'](vao); };
     }
     else {
-        alert("Unable to get OES_vertex_array_object extension");
+        console.warn("OES_vertex_array_object extension not available — falling back");
     }
 }
 
@@ -83,7 +83,7 @@ acquireDisjointTimerQueryExtension(gl);
 
 // https://developer.mozilla.org/en-US/docs/Web/API/WEBGL_depth_texture
 if (gl.getExtension('WEBGL_depth_texture') == null) {
-    alert("Cant initialize WEBGL_depth_texture extension");
+    console.warn("WEBGL_depth_texture extension not available — 2D rendering unaffected");
 }
 
 function getArray(ptr, arr, n) {
@@ -272,7 +272,7 @@ function _glGenObject(n, buffers, createFunction, objectTable, functionName) {
             console.error("GL_INVALID_OPERATION");
             GL.recordError(0x0502 /* GL_INVALID_OPERATION */);
 
-            alert('GL_INVALID_OPERATION in ' + functionName + ': GLctx.' + createFunction + ' returned null - most likely GL context is lost!');
+            console.error('GL_INVALID_OPERATION in ' + functionName + ': GLctx.' + createFunction + ' returned null - most likely GL context is lost!');
         }
         getArray(buffers + i * 4, Int32Array, 1)[0] = id;
     }

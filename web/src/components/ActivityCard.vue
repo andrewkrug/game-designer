@@ -4,6 +4,7 @@ import { useChat } from '../stores/chat';
 import { useToasts } from '../stores/toasts';
 import RefinePopover from './RefinePopover.vue';
 import ExpandableTextarea from './ExpandableTextarea.vue';
+import TooltipEditor from './TooltipEditor.vue';
 
 const props = defineProps<{ activity: any }>();
 const chat = useChat();
@@ -102,7 +103,8 @@ function commitDo() {
 function commitSee() {
   const mode = seeMode.value;
   if (mode === 'url') {
-    patch({ kind: { type: 'see', mode: 'url', url: url.value, caption: caption.value } });
+    const tips = props.activity.kind?.tooltips || [];
+    patch({ kind: { type: 'see', mode: 'url', url: url.value, caption: caption.value, tooltips: tips } });
   } else if (mode === 'image') {
     patch({ kind: { type: 'see', mode: 'image', image: image.value, caption: caption.value } });
   }
@@ -192,6 +194,12 @@ function commitSee() {
           <div v-if="seeMode === 'url'">
             <label>URL</label>
             <input v-model="url" @blur="commitSee" placeholder="https://..." />
+            <label>Tooltips</label>
+            <TooltipEditor
+              :tooltips="activity.kind?.tooltips || []"
+              :url="url"
+              @update="(tips: any[]) => { if (!activity.kind.tooltips) activity.kind.tooltips = []; activity.kind.tooltips = tips; commitSee(); }"
+            />
           </div>
           <div v-if="seeMode === 'image'">
             <label>Image (asset key)</label>

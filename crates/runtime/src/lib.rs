@@ -28,6 +28,7 @@ enum Action {
     MoveLeft,
     MoveRight,
     Jump,
+    Sprint,
     Interact,
     QuestLog,
     Pause,
@@ -42,6 +43,7 @@ impl Action {
         Action::MoveLeft,
         Action::MoveRight,
         Action::Jump,
+        Action::Sprint,
         Action::Interact,
         Action::QuestLog,
         Action::Pause,
@@ -55,6 +57,7 @@ impl Action {
             Action::MoveLeft => "Move left",
             Action::MoveRight => "Move right",
             Action::Jump => "Jump",
+            Action::Sprint => "Sprint (hold)",
             Action::Interact => "Interact",
             Action::QuestLog => "Quest log",
             Action::Pause => "Pause",
@@ -78,6 +81,7 @@ impl Bindings {
         m.insert(Action::MoveLeft, vec![Left as u32, A as u32]);
         m.insert(Action::MoveRight, vec![Right as u32, D as u32]);
         m.insert(Action::Jump, vec![Space as u32, Up as u32, W as u32]);
+        m.insert(Action::Sprint, vec![B as u32, LeftShift as u32]);
         m.insert(Action::Interact, vec![E as u32, Enter as u32]);
         m.insert(Action::QuestLog, vec![Q as u32, L as u32]);
         m.insert(Action::Pause, vec![Escape as u32, P as u32]);
@@ -1589,13 +1593,17 @@ fn update(
     }
 
     // --- Player input + physics ---
-    let (jump_v, move_v) = match s.player.behavior {
+    let (base_jump, base_speed) = match s.player.behavior {
         Behavior::Player {
             jump_velocity,
             move_speed,
         } => (jump_velocity, move_speed),
         _ => (520.0, 220.0),
     };
+    let sprinting = b.is_down(Action::Sprint);
+    let move_v = if sprinting { base_speed * 1.6 } else { base_speed };
+    let jump_v = if sprinting { base_jump * 1.35 } else { base_jump };
+
     let mut ax = 0.0;
     if b.is_down(Action::MoveLeft) {
         ax -= 1.0;
@@ -2066,7 +2074,7 @@ fn draw(
 
     if s.nearby_activity.is_some() && matches!(s.overlay, Overlay::None) {
         draw_text(
-            &btn("[E] interact", "[B] interact"),
+            &btn("[E] interact", "[X] interact"),
             vw() * 0.5 - 80.0,
             vh() - 24.0,
             24.0,

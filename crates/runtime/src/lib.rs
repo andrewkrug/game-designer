@@ -1761,6 +1761,14 @@ enum Overlay {
         correct: bool,
         explanation: String,
     },
+    Story {
+        title: String,
+        pages: Vec<String>,
+        character: Option<String>,
+        speaker: String,
+        current_page: usize,
+        activity_id: String,
+    },
 }
 
 impl GameState {
@@ -2097,6 +2105,20 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
                 activity_id: act.id.clone(),
             };
         }
+        ActivityKind::Story {
+            pages,
+            character,
+            speaker,
+        } => {
+            s.overlay = Overlay::Story {
+                title: act.title.clone(),
+                pages: pages.clone(),
+                character: character.clone(),
+                speaker: speaker.clone(),
+                current_page: 0,
+                activity_id: act.id.clone(),
+            };
+        }
     }
 }
 
@@ -2117,6 +2139,37 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
                 || is_key_pressed(KeyCode::E)
                 || is_key_pressed(KeyCode::Space)
             {
+                s.overlay = Overlay::None;
+            }
+        }
+        Overlay::Story {
+            pages,
+            current_page,
+            activity_id,
+            ..
+        } => {
+            let advance = is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::Space)
+                || is_key_pressed(KeyCode::A)
+                || is_key_pressed(KeyCode::E);
+            let back = is_key_pressed(KeyCode::Escape)
+                || is_key_pressed(KeyCode::B);
+            let page_count = pages.len();
+            let finished = advance && *current_page + 1 >= page_count;
+            let close = back && *current_page == 0;
+            if advance && !finished {
+                *current_page += 1;
+                audio.play_sfx(m, SfxSlot::UiConfirm);
+                return;
+            }
+            if back && !close {
+                *current_page -= 1;
+                return;
+            }
+            if finished {
+                s.completed_activities.insert(activity_id.clone());
+            }
+            if finished || close {
                 s.overlay = Overlay::None;
             }
         }
@@ -2558,6 +2611,71 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             draw_text(label, x + 16.0, y + 32.0, 26.0, color);
             wrap_text(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE);
             draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+        Overlay::Story {
+            title,
+            pages,
+            character,
+            speaker,
+            current_page,
+            ..
+        } => {
+            // Full-screen dimmed backdrop
+            draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(0.0, 0.0, 0.0, 0.7));
+
+            // Character sprite on the left
+            let text_x;
+            if let Some(char_key) = character {
+                if let Some(tex) = sprites.get(char_key) {
+                    let size = 120.0;
+                    let cx = 60.0;
+                    let cy = vh() * 0.5 - size * 0.5;
+                    draw_texture_ex(
+                        tex, cx, cy, WHITE,
+                        DrawTextureParams {
+                            dest_size: Some(vec2(size, size)),
+                            ..Default::default()
+                        },
+                    );
+                }
+                text_x = 200.0;
+            } else {
+                text_x = 60.0;
+            }
+
+            // Text panel
+            let pw = vw() - text_x - 40.0;
+            let ph = 200.0;
+            let py = vh() * 0.5 - ph * 0.5;
+            draw_panel(text_x, py, pw, ph);
+
+            // Speaker name
+            if !speaker.is_empty() {
+                draw_text(speaker, text_x + 16.0, py + 24.0, 20.0, YELLOW);
+            }
+
+            // Page text
+            if let Some(page) = pages.get(*current_page) {
+                let text_y = if speaker.is_empty() { py + 30.0 } else { py + 50.0 };
+                wrap_text(page, text_x + 16.0, text_y, pw - 32.0, 18.0, WHITE);
+            }
+
+            // Page indicator + controls
+            let page_text = format!(
+                "Page {} / {}",
+                current_page + 1,
+                pages.len()
+            );
+            draw_text(&page_text, text_x + 16.0, py + ph - 32.0, 14.0, GRAY);
+            let hint = if *current_page + 1 < pages.len() {
+                btn("[Enter] next page", "[A] next page")
+            } else {
+                btn("[Enter] finish", "[A] finish")
+            };
+            draw_text(&hint, text_x + pw - 180.0, py + ph - 16.0, 14.0, GRAY);
+
+            // Title at top
+            draw_centered_text(&title.to_uppercase(), py - 20.0, 22.0, WHITE);
         }
     }
 }

@@ -150,6 +150,9 @@ fn print_activity(indent: &str, a: &Activity) {
         } => {
             format!("ask ({} options, correct=#{})", options.len(), correct + 1)
         }
+        ActivityKind::Story { pages, speaker, .. } => {
+            format!("story ({} pages, speaker={speaker})", pages.len())
+        }
     };
     println!("{indent}{:18} [{}]  {}", a.id, kind, a.title);
 }

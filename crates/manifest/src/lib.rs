@@ -168,6 +168,19 @@ pub enum ActivityKind {
         #[serde(default)]
         reward_score: i32,
     },
+    /// Paginated story: a character appears on screen and narrates pages
+    /// of text. The player presses A/Enter to advance through pages.
+    Story {
+        /// Pages of text, shown one at a time.
+        pages: Vec<String>,
+        /// Sprite asset key for the character who narrates (shown beside
+        /// the text panel). If None, no character is drawn.
+        #[serde(default)]
+        character: Option<String>,
+        /// Character display name shown above the text.
+        #[serde(default)]
+        speaker: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

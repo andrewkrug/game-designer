@@ -97,6 +97,7 @@ Activity nodes open the activity overlay directly from the map — no side-scrol
   - Always include a short `caption`.
 - **Do** — adds a quest to the player's quest log. The quest directs them to another location in the game (another level, or a different tile coordinate in the same level). Completing it (reaching the target) awards `reward_score`.
 - **Ask** — a multiple-choice quiz (2–4 options) OR true/false (use exactly `["True","False"]`). Pick one `correct` index. Provide a short `explanation` shown after answering. Award `reward_score` on correct answer.
+- **Story** — paginated storytelling. A character sprite appears on screen beside a text panel. The player presses A/Enter to page through. Use for narrative intros, lore, character backstory, or multi-page explanations. Structure: `{"type":"story", "pages":["Page 1 text...", "Page 2 text..."], "character":"<sprite_asset_key>", "speaker":"Character Name"}`. The `character` field is optional (omit for narrator-only). Keep pages to 2–4 sentences each for readability.
 
 # MCP tool usage (critical)
 

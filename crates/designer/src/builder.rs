@@ -107,7 +107,7 @@ fn remove_sprite_backgrounds(asset_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(asset_dir) else {
         return;
     };
-    let skip = ["bg_", "landscape", "bistro", "cellar", "wine_", "box_art", "rooftop", "view_image"];
+    let skip = ["bg_", "landscape", "bistro", "cellar", "wine_", "box_art", "rooftop", "view_image", "scene_image", "world_map", "grand_kitchen"];
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -124,55 +124,130 @@ fn remove_sprite_backgrounds(asset_dir: &Path) {
             continue;
         }
 
-        // Reference color from top-left corner.
-        let ref_pixel = rgba.get_pixel(0, 0);
-        let ref_rgb = [ref_pixel[0], ref_pixel[1], ref_pixel[2]];
-        let tolerance: i16 = 45;
+        // Adaptive flood-fill: each pixel is compared to its NEIGHBOR
+        // (not a single global reference). This handles gradient backgrounds
+        // where the color shifts across the image. We seed from edges and
+        // propagate inward as long as adjacent pixels are similar.
+        let tolerance: i16 = 35;
 
-        // BFS flood fill from all edge pixels.
         let mut visited = vec![false; (w * h) as usize];
-        let mut queue = std::collections::VecDeque::new();
+        // Queue stores (x, y, reference_r, reference_g, reference_b)
+        let mut queue: std::collections::VecDeque<(u32, u32, u8, u8, u8)> =
+            std::collections::VecDeque::new();
 
-        // Seed with all edge pixels.
+        // Seed with all edge pixels — each carries its own color as ref.
         for x in 0..w {
-            queue.push_back((x, 0));
-            queue.push_back((x, h - 1));
+            let p = rgba.get_pixel(x, 0);
+            queue.push_back((x, 0, p[0], p[1], p[2]));
+            let p = rgba.get_pixel(x, h - 1);
+            queue.push_back((x, h - 1, p[0], p[1], p[2]));
         }
-        for y in 0..h {
-            queue.push_back((0, y));
-            queue.push_back((w - 1, y));
+        for y in 1..h - 1 {
+            let p = rgba.get_pixel(0, y);
+            queue.push_back((0, y, p[0], p[1], p[2]));
+            let p = rgba.get_pixel(w - 1, y);
+            queue.push_back((w - 1, y, p[0], p[1], p[2]));
         }
 
         let mut changed = 0u32;
-        while let Some((x, y)) = queue.pop_front() {
+        while let Some((x, y, rr, rg, rb)) = queue.pop_front() {
             let idx = (y * w + x) as usize;
             if visited[idx] {
                 continue;
             }
             visited[idx] = true;
 
-            let p = rgba.get_pixel(x, y);
-            let dr = (p[0] as i16 - ref_rgb[0] as i16).abs();
-            let dg = (p[1] as i16 - ref_rgb[1] as i16).abs();
-            let db = (p[2] as i16 - ref_rgb[2] as i16).abs();
+            let [pr, pg, pb, _pa] = rgba.get_pixel(x, y).0;
+            let dr = (pr as i16 - rr as i16).abs();
+            let dg = (pg as i16 - rg as i16).abs();
+            let db = (pb as i16 - rb as i16).abs();
 
             if dr <= tolerance && dg <= tolerance && db <= tolerance {
-                rgba.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], 0]));
+                rgba.put_pixel(x, y, image::Rgba([pr, pg, pb, 0]));
                 changed += 1;
 
-                // Expand to neighbors.
-                if x > 0 && !visited[idx - 1] { queue.push_back((x - 1, y)); }
-                if x + 1 < w && !visited[idx + 1] { queue.push_back((x + 1, y)); }
-                if y > 0 && !visited[(idx as u32 - w) as usize] { queue.push_back((x, y - 1)); }
-                if y + 1 < h && !visited[(idx as u32 + w) as usize] { queue.push_back((x, y + 1)); }
+                let (cr, cg, cb) = (pr, pg, pb);
+                if x > 0 && !visited[idx - 1] { queue.push_back((x - 1, y, cr, cg, cb)); }
+                if x + 1 < w && !visited[idx + 1] { queue.push_back((x + 1, y, cr, cg, cb)); }
+                if y > 0 && !visited[(idx as u32 - w) as usize] { queue.push_back((x, y - 1, cr, cg, cb)); }
+                if y + 1 < h && !visited[(idx as u32 + w) as usize] { queue.push_back((x, y + 1, cr, cg, cb)); }
             }
         }
 
         let pct = changed * 100 / (w * h);
         if pct > 5 {
+            // Erode the alpha edge by 3px to remove the halo left by
+            // JPEG compression artifacts at the character boundary.
+            erode_alpha(&mut rgba, 3);
+            // Feather: make remaining edge pixels semi-transparent for
+            // a smoother blend against any background.
+            feather_alpha_edge(&mut rgba);
             if rgba.save(&path).is_ok() {
                 tracing::info!(path = %path.display(), pct, "removed sprite background");
             }
+        }
+    }
+}
+
+/// Erode transparent pixels inward: any opaque pixel adjacent to a
+/// transparent pixel becomes transparent. Repeat `rounds` times.
+fn erode_alpha(img: &mut image::RgbaImage, rounds: u32) {
+    let (w, h) = (img.width(), img.height());
+    for _ in 0..rounds {
+        let mut to_clear = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if img.get_pixel(x, y)[3] == 0 {
+                    continue; // already transparent
+                }
+                // Check if any neighbor is transparent
+                let has_transparent_neighbor = [
+                    x > 0 && img.get_pixel(x - 1, y)[3] == 0,
+                    x + 1 < w && img.get_pixel(x + 1, y)[3] == 0,
+                    y > 0 && img.get_pixel(x, y - 1)[3] == 0,
+                    y + 1 < h && img.get_pixel(x, y + 1)[3] == 0,
+                ]
+                .iter()
+                .any(|&b| b);
+                if has_transparent_neighbor {
+                    to_clear.push((x, y));
+                }
+            }
+        }
+        for (x, y) in to_clear {
+            let p = img.get_pixel(x, y).0;
+            img.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], 0]));
+        }
+    }
+}
+
+/// Make opaque pixels adjacent to transparency semi-transparent for a
+/// smooth edge blend. Applies to the 2-pixel border around the character.
+fn feather_alpha_edge(img: &mut image::RgbaImage) {
+    let (w, h) = (img.width(), img.height());
+    // Two passes: outer ring at 40% alpha, inner ring at 70% alpha.
+    for (alpha, pass) in [(102u8, 0), (178u8, 1)] {
+        let _ = pass;
+        let mut targets = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let p = img.get_pixel(x, y).0;
+                if p[3] == 0 { continue; }
+                if p[3] < 255 { continue; } // already feathered
+                let has_trans = [
+                    x > 0 && img.get_pixel(x-1, y)[3] < 255,
+                    x+1 < w && img.get_pixel(x+1, y)[3] < 255,
+                    y > 0 && img.get_pixel(x, y-1)[3] < 255,
+                    y+1 < h && img.get_pixel(x, y+1)[3] < 255,
+                ].iter().any(|&b| b);
+                if has_trans {
+                    targets.push((x, y));
+                }
+            }
+        }
+        for (x, y) in targets {
+            let p = img.get_pixel(x, y).0;
+            img.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], alpha]));
         }
     }
 }

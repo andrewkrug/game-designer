@@ -391,8 +391,18 @@ struct WorldMapState {
     player_y: f32,
     moving_to: Option<MoveAnim>,
     score: i32,
-    /// Testing mode: all nodes unlocked, can jump to any level.
     testing: bool,
+    /// Editor mode: drag nodes to reposition them.
+    editing: bool,
+    /// Which node is being dragged (if any).
+    dragging: Option<usize>,
+    /// Editor cursor position.
+    edit_cursor_x: f32,
+    edit_cursor_y: f32,
+    /// Whether the force-directed layout is running.
+    force_layout_active: bool,
+    /// Node positions (editable copy — written back to manifest on save).
+    node_positions: Vec<(f32, f32)>,
 }
 
 impl WorldMapState {
@@ -414,6 +424,12 @@ impl WorldMapState {
             moving_to: None,
             score: 0,
             testing: false,
+            editing: false,
+            dragging: None,
+            edit_cursor_x: vw() * 0.5,
+            edit_cursor_y: vh() * 0.5,
+            force_layout_active: false,
+            node_positions: world_map.nodes.iter().map(|n| (n.x, n.y)).collect(),
         }
     }
 
@@ -447,6 +463,83 @@ impl WorldMapState {
             }
         }
         out
+    }
+
+    /// Run one step of force-directed layout. Call each frame while active.
+    fn force_layout_step(&mut self, world_map: &WorldMap) {
+        let n = self.node_positions.len();
+        if n < 2 {
+            return;
+        }
+        let mut forces = vec![(0.0f32, 0.0f32); n];
+
+        // Repulsion between all node pairs (Coulomb-like).
+        let repulsion = 8000.0;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (ax, ay) = self.node_positions[i];
+                let (bx, by) = self.node_positions[j];
+                let dx = ax - bx;
+                let dy = ay - by;
+                let dist = (dx * dx + dy * dy).sqrt().max(10.0);
+                let f = repulsion / (dist * dist);
+                let fx = f * dx / dist;
+                let fy = f * dy / dist;
+                forces[i].0 += fx;
+                forces[i].1 += fy;
+                forces[j].0 -= fx;
+                forces[j].1 -= fy;
+            }
+        }
+
+        // Attraction along paths (spring-like).
+        let spring = 0.02;
+        let ideal_len = 120.0;
+        for path in &world_map.paths {
+            let (ax, ay) = self.node_positions[path[0]];
+            let (bx, by) = self.node_positions[path[1]];
+            let dx = bx - ax;
+            let dy = by - ay;
+            let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+            let f = spring * (dist - ideal_len);
+            let fx = f * dx / dist;
+            let fy = f * dy / dist;
+            forces[path[0]].0 += fx;
+            forces[path[0]].1 += fy;
+            forces[path[1]].0 -= fx;
+            forces[path[1]].1 -= fy;
+        }
+
+        // Gentle gravity toward center to prevent drift.
+        let cx = vw() * 0.5;
+        let cy = vh() * 0.5;
+        let gravity = 0.005;
+        for i in 0..n {
+            let (px, py) = self.node_positions[i];
+            forces[i].0 += (cx - px) * gravity;
+            forces[i].1 += (cy - py) * gravity;
+        }
+
+        // Apply forces with damping.
+        let max_step = 5.0;
+        let margin = 40.0;
+        for i in 0..n {
+            let (fx, fy) = forces[i];
+            let fx = fx.clamp(-max_step, max_step);
+            let fy = fy.clamp(-max_step, max_step);
+            self.node_positions[i].0 = (self.node_positions[i].0 + fx).clamp(margin, vw() - margin);
+            self.node_positions[i].1 = (self.node_positions[i].1 + fy).clamp(margin, vh() - 60.0);
+        }
+    }
+
+    /// Write the edited positions back into a mutable world map.
+    fn apply_positions_to(&self, world_map: &mut WorldMap) {
+        for (i, node) in world_map.nodes.iter_mut().enumerate() {
+            if let Some(&(x, y)) = self.node_positions.get(i) {
+                node.x = x;
+                node.y = y;
+            }
+        }
     }
 }
 
@@ -657,7 +750,7 @@ fn level_bg_color(m: &GameManifest, l: &Level) -> Color {
 }
 
 pub async fn run() {
-    let manifest = load_manifest().await.expect("load manifest.json");
+    let mut manifest = load_manifest().await.expect("load manifest.json");
     // Load assets lazily on a background-ish schedule. Audio loading can
     // panic on wasm when the decoder stalls; we tolerate it and continue.
     let sprites = load_sprites(&manifest).await;
@@ -751,38 +844,117 @@ pub async fn run() {
                         }
                     }
                 }
+                // E key toggles editor mode (drag nodes to reposition)
+                if is_key_pressed(KeyCode::E) && !ms.editing {
+                    ms.editing = true;
+                    ms.edit_cursor_x = vw() * 0.5;
+                    ms.edit_cursor_y = vh() * 0.5;
+                    ms.dragging = None;
+                } else if is_key_pressed(KeyCode::Escape) && ms.editing {
+                    ms.editing = false;
+                    ms.dragging = None;
+                }
+                // F key runs force-directed layout
+                if is_key_pressed(KeyCode::F) && ms.editing {
+                    ms.force_layout_active = !ms.force_layout_active;
+                }
 
                 // Animate player movement between nodes
                 if let Some(ref mut anim) = ms.moving_to {
                     anim.progress += dt * 3.0;
-                    let dst = &world_map.nodes[anim.target];
+                    let (dx, dy) = ms.node_positions[anim.target];
                     if anim.progress >= 1.0 {
-                        ms.player_x = dst.x;
-                        ms.player_y = dst.y;
+                        ms.player_x = dx;
+                        ms.player_y = dy;
                         ms.current_node = anim.target;
                         ms.moving_to = None;
                     } else {
                         let t = anim.progress;
-                        ms.player_x = anim.src_x + (dst.x - anim.src_x) * t;
-                        ms.player_y = anim.src_y + (dst.y - anim.src_y) * t;
+                        ms.player_x = anim.src_x + (dx - anim.src_x) * t;
+                        ms.player_y = anim.src_y + (dy - anim.src_y) * t;
                     }
                 } else {
-                    // D-pad navigation between connected unlocked nodes
+                if ms.editing {
+                    // --- Editor mode input ---
+                    let speed = 4.0;
+                    if is_key_down(KeyCode::Left) { ms.edit_cursor_x -= speed; }
+                    if is_key_down(KeyCode::Right) { ms.edit_cursor_x += speed; }
+                    if is_key_down(KeyCode::Up) { ms.edit_cursor_y -= speed; }
+                    if is_key_down(KeyCode::Down) { ms.edit_cursor_y += speed; }
+                    ms.edit_cursor_x = ms.edit_cursor_x.clamp(0.0, vw());
+                    ms.edit_cursor_y = ms.edit_cursor_y.clamp(0.0, vh());
+
+                    // Mouse support
+                    let (mx, my) = mouse_position();
+                    // Convert screen coords to virtual coords
+                    let vx = mx / screen_width() * vw();
+                    let vy = my / screen_height() * vh();
+                    if is_mouse_button_pressed(MouseButton::Left) {
+                        ms.edit_cursor_x = vx;
+                        ms.edit_cursor_y = vy;
+                    }
+
+                    // Grab/release nodes with Space/Enter/A or mouse click
+                    let grab = is_key_pressed(KeyCode::Space)
+                        || is_key_pressed(KeyCode::Enter)
+                        || is_mouse_button_pressed(MouseButton::Left);
+                    if grab {
+                        if let Some(d) = ms.dragging {
+                            // Release
+                            ms.dragging = None;
+                            let _ = d;
+                        } else {
+                            // Find closest node to cursor
+                            let closest = ms.node_positions.iter().enumerate()
+                                .min_by(|(_, (ax, ay)), (_, (bx, by))| {
+                                    let da = (ax - ms.edit_cursor_x).powi(2) + (ay - ms.edit_cursor_y).powi(2);
+                                    let db = (bx - ms.edit_cursor_x).powi(2) + (by - ms.edit_cursor_y).powi(2);
+                                    da.partial_cmp(&db).unwrap()
+                                });
+                            if let Some((idx, (px, py))) = closest {
+                                let dist = ((px - ms.edit_cursor_x).powi(2) + (py - ms.edit_cursor_y).powi(2)).sqrt();
+                                if dist < 30.0 {
+                                    ms.dragging = Some(idx);
+                                }
+                            }
+                        }
+                    }
+
+                    // Move dragged node to cursor
+                    if let Some(d) = ms.dragging {
+                        ms.node_positions[d] = (ms.edit_cursor_x, ms.edit_cursor_y);
+                    }
+
+                    // Mouse drag: hold and move
+                    if is_mouse_button_down(MouseButton::Left) {
+                        if let Some(d) = ms.dragging {
+                            ms.node_positions[d] = (vx, vy);
+                            ms.edit_cursor_x = vx;
+                            ms.edit_cursor_y = vy;
+                        }
+                    }
+
+                    // Force-directed layout step
+                    if ms.force_layout_active {
+                        ms.force_layout_step(world_map);
+                    }
+                } else {
+                    // --- Normal navigation ---
                     let neighbors = ms.neighbors(world_map);
-                    let cur = &world_map.nodes[ms.current_node];
-                    let best_in_dir = |dx: f32, dy: f32| -> Option<usize> {
+                    let (cur_x, cur_y) = ms.node_positions[ms.current_node];
+                    let best_in_dir = |ddx: f32, ddy: f32| -> Option<usize> {
                         neighbors
                             .iter()
                             .copied()
                             .filter(|&n| {
-                                let node = &world_map.nodes[n];
-                                (node.x - cur.x) * dx + (node.y - cur.y) * dy > 0.0
+                                let (nx, ny) = ms.node_positions[n];
+                                (nx - cur_x) * ddx + (ny - cur_y) * ddy > 0.0
                             })
                             .min_by(|&a, &b| {
-                                let na = &world_map.nodes[a];
-                                let nb = &world_map.nodes[b];
-                                let da = (na.x - cur.x).powi(2) + (na.y - cur.y).powi(2);
-                                let db = (nb.x - cur.x).powi(2) + (nb.y - cur.y).powi(2);
+                                let (ax, ay) = ms.node_positions[a];
+                                let (bx, by) = ms.node_positions[b];
+                                let da = (ax - cur_x).powi(2) + (ay - cur_y).powi(2);
+                                let db = (bx - cur_x).powi(2) + (by - cur_y).powi(2);
                                 da.partial_cmp(&db).unwrap()
                             })
                     };
@@ -838,6 +1010,7 @@ pub async fn run() {
                         }
                     }
                 }
+                } // end of } else { (animation not active)
 
                 draw_world_map(world_map, ms, &sprites);
             }
@@ -1196,10 +1369,10 @@ fn draw_world_map(
         }
     }
 
-    // Paths as lines
+    // Paths as lines (use editable positions)
     for path in &world_map.paths {
-        let a = &world_map.nodes[path[0]];
-        let b = &world_map.nodes[path[1]];
+        let (ax, ay) = ms.node_positions[path[0]];
+        let (bx, by) = ms.node_positions[path[1]];
         let both_unlocked =
             ms.unlocked.contains(&path[0]) && ms.unlocked.contains(&path[1]);
         let color = if both_unlocked {
@@ -1208,15 +1381,17 @@ fn draw_world_map(
             Color::new(0.5, 0.5, 0.5, 0.4)
         };
         for offset in [-1.0_f32, 0.0, 1.0] {
-            draw_line(a.x, a.y + offset, b.x, b.y + offset, 2.0, color);
+            draw_line(ax, ay + offset, bx, by + offset, 2.0, color);
         }
     }
 
-    // Nodes
+    // Nodes (use editable positions)
     for (i, node) in world_map.nodes.iter().enumerate() {
+        let (nx, ny) = ms.node_positions[i];
         let unlocked = ms.unlocked.contains(&i);
         let cleared = ms.cleared.contains(&i);
         let is_current = i == ms.current_node;
+        let is_dragged = ms.dragging == Some(i);
 
         if let Some(key) = node.icon.as_deref() {
             if let Some(tex) = sprites.get(key) {
@@ -1224,8 +1399,8 @@ fn draw_world_map(
                 let alpha = if unlocked { 1.0 } else { 0.3 };
                 draw_texture_ex(
                     tex,
-                    node.x - size * 0.5,
-                    node.y - size * 0.5,
+                    nx - size * 0.5,
+                    ny - size * 0.5,
                     Color::new(1.0, 1.0, 1.0, alpha),
                     DrawTextureParams {
                         dest_size: Some(vec2(size, size)),
@@ -1234,40 +1409,57 @@ fn draw_world_map(
                 );
             }
         } else {
-            let color = if cleared {
+            let color = if is_dragged {
+                Color::new(0.3, 0.8, 1.0, 1.0)
+            } else if cleared {
                 GOLD
             } else if unlocked {
                 WHITE
             } else {
                 Color::new(0.4, 0.4, 0.4, 0.6)
             };
-            draw_circle(node.x, node.y, 14.0, color);
-            draw_circle_lines(node.x, node.y, 14.0, 2.0, BLACK);
+            draw_circle(nx, ny, 14.0, color);
+            draw_circle_lines(nx, ny, 14.0, 2.0, BLACK);
         }
 
         if cleared {
-            draw_text("*", node.x - 5.0, node.y + 6.0, 20.0, GREEN);
+            draw_text("*", nx - 5.0, ny + 6.0, 20.0, GREEN);
         }
 
-        if !node.label.is_empty() && unlocked {
+        if !node.label.is_empty() && (unlocked || ms.editing) {
             let dim = measure_text(&node.label, None, 14, 1.0);
             draw_text(
                 &node.label,
-                node.x - dim.width * 0.5,
-                node.y + 26.0,
+                nx - dim.width * 0.5,
+                ny + 26.0,
                 14.0,
-                WHITE,
+                if ms.editing { YELLOW } else { WHITE },
             );
         }
 
-        if !unlocked {
-            draw_circle(node.x, node.y, 10.0, Color::new(0.3, 0.3, 0.3, 0.8));
-            draw_text("?", node.x - 4.0, node.y + 5.0, 16.0, GRAY);
+        if !unlocked && !ms.editing {
+            draw_circle(nx, ny, 10.0, Color::new(0.3, 0.3, 0.3, 0.8));
+            draw_text("?", nx - 4.0, ny + 5.0, 16.0, GRAY);
         }
 
-        if is_current && ms.moving_to.is_none() {
+        if is_current && ms.moving_to.is_none() && !ms.editing {
             let pulse = (get_time() * 3.0).sin() as f32 * 0.3 + 0.7;
-            draw_circle_lines(node.x, node.y, 20.0, 3.0, Color::new(1.0, 1.0, 0.2, pulse));
+            draw_circle_lines(nx, ny, 20.0, 3.0, Color::new(1.0, 1.0, 0.2, pulse));
+        }
+
+        // In editor mode, highlight all nodes with their index
+        if ms.editing {
+            draw_text(&format!("{i}"), nx - 4.0, ny - 18.0, 14.0, YELLOW);
+        }
+    }
+
+    // Editor cursor
+    if ms.editing {
+        let pulse = (get_time() * 4.0).sin() as f32 * 0.3 + 0.7;
+        draw_circle_lines(ms.edit_cursor_x, ms.edit_cursor_y, 10.0, 2.0,
+            Color::new(0.3, 1.0, 0.3, pulse));
+        if ms.dragging.is_some() {
+            draw_circle(ms.edit_cursor_x, ms.edit_cursor_y, 4.0, GREEN);
         }
     }
 
@@ -1276,17 +1468,28 @@ fn draw_world_map(
     draw_circle_lines(ms.player_x, ms.player_y, 8.0, 2.0, BLACK);
 
     // HUD
-    let mut hint = btn(
-        "Arrows to move  ·  Enter to play  ·  T: test mode",
-        "D-pad to move  ·  A to play",
-    );
-    if ms.testing {
-        hint = format!("[TESTING] {}  ·  T: exit test mode", hint);
-    }
-    draw_centered_text(&hint, vh() - 30.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.7));
+    let hint = if ms.editing {
+        let fl = if ms.force_layout_active { "F: stop layout" } else { "F: force layout" };
+        format!("EDITOR: Arrows/mouse move  ·  Space/click: grab  ·  {fl}  ·  Esc: done")
+    } else {
+        let mut h = btn(
+            "Arrows: move  ·  Enter: play  ·  E: edit  ·  T: test",
+            "D-pad: move  ·  A: play",
+        );
+        if ms.testing {
+            h = format!("[TEST] {h}");
+        }
+        h
+    };
+    draw_centered_text(&hint, vh() - 30.0, 13.0, Color::new(1.0, 1.0, 1.0, 0.7));
 
-    if ms.testing {
-        draw_text("TESTING MODE", vw() - 180.0, 28.0, 22.0, Color::new(1.0, 0.3, 0.3, 0.9));
+    if ms.editing {
+        draw_text("EDITOR", vw() - 100.0, 28.0, 22.0, Color::new(0.3, 1.0, 0.3, 0.9));
+        if ms.force_layout_active {
+            draw_text("force layout running", vw() - 220.0, 50.0, 14.0, Color::new(0.3, 1.0, 0.3, 0.6));
+        }
+    } else if ms.testing {
+        draw_text("TESTING", vw() - 120.0, 28.0, 22.0, Color::new(1.0, 0.3, 0.3, 0.9));
     }
 
     if ms.score > 0 {
@@ -2085,12 +2288,30 @@ fn draw(
     // HUD (screen space)
     set_virtual_camera();
     draw_text(
-        &format!("SCORE {}   HP {}", s.score, s.player.hp),
+        &format!("SCORE {}", s.score),
         16.0,
         28.0,
         28.0,
         WHITE,
     );
+    // Hearts — show max HP as hearts, filled for current, empty for lost.
+    let max_hp = 5i32; // visual cap
+    let hp = s.player.hp.min(max_hp).max(0);
+    let heart_x = 160.0;
+    let heart_y = 10.0;
+    let heart_size = 18.0;
+    let gap = 22.0;
+    for i in 0..max_hp {
+        let cx = heart_x + i as f32 * gap + heart_size * 0.5;
+        let cy = heart_y + heart_size * 0.5;
+        if i < hp {
+            // Filled heart (red)
+            draw_pixel_heart(cx, cy, heart_size, Color::new(1.0, 0.15, 0.2, 1.0));
+        } else {
+            // Empty heart (dark outline)
+            draw_pixel_heart(cx, cy, heart_size, Color::new(0.3, 0.1, 0.1, 0.6));
+        }
+    }
 
     if s.nearby_activity.is_some() && matches!(s.overlay, Overlay::None) {
         draw_text(
@@ -2105,6 +2326,46 @@ fn draw(
         draw_quest_log(s);
     }
     draw_overlay(&s.overlay, sprites);
+}
+
+/// Draw an 8-bit style pixel heart at (cx, cy) with given size and color.
+fn draw_pixel_heart(cx: f32, cy: f32, size: f32, color: Color) {
+    let s = size / 8.0; // pixel unit
+    // Classic 8-bit heart shape (8x7 grid):
+    //  .##.##.
+    //  #######
+    //  #######
+    //  .#####.
+    //  ..###..
+    //  ...#...
+    let rows: &[(f32, f32)] = &[
+        // (x_offset from center, half_width) for each row
+        // Row 0: two bumps
+    ];
+    // Use rectangles for the pixel art heart shape
+    let x0 = cx - 3.5 * s;
+    let y0 = cy - 3.0 * s;
+    let pattern = [
+        //  row: (start_col, end_col) pairs
+        vec![(1, 3), (4, 6)],     // .##.##.
+        vec![(0, 7)],             // #######
+        vec![(0, 7)],             // #######
+        vec![(1, 6)],             // .#####.
+        vec![(2, 5)],             // ..###..
+        vec![(3, 4)],             // ...#...
+    ];
+    for (row, spans) in pattern.iter().enumerate() {
+        for &(start, end) in spans {
+            draw_rectangle(
+                x0 + start as f32 * s,
+                y0 + row as f32 * s,
+                (end - start) as f32 * s,
+                s,
+                color,
+            );
+        }
+    }
+    let _ = rows;
 }
 
 fn draw_panel(x: f32, y: f32, w: f32, h: f32) {

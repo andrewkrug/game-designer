@@ -50,6 +50,22 @@ export interface SoundEffects {
   activity_wrong?: string | null;
   ui_confirm?: string | null;
 }
+export interface MapNode {
+  label: string;
+  x: number; y: number;
+  icon?: string | null;
+  initially_unlocked?: boolean;
+  level_id?: string;
+  activity_id?: string;
+}
+export interface WorldMap {
+  background_image?: string | null;
+  background_color: string;
+  music?: string | null;
+  nodes: MapNode[];
+  paths: [number, number][];
+  start_node: number;
+}
 export interface GameManifest {
   name: string; version: string;
   title: string; description: string;
@@ -61,6 +77,7 @@ export interface GameManifest {
   activities: any[];
   assets: { sprites: Record<string, string>; audio: Record<string, string> };
   sfx?: SoundEffects;
+  world_map?: WorldMap | null;
 }
 
 // In-UI representation of a chat message.

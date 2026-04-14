@@ -148,6 +148,8 @@ pub async fn serve(cfg: ServeConfig) -> Result<()> {
         .route("/api/library/delete", post(post_library_delete))
         .route("/api/library/box-art", post(post_library_box_art))
         .route("/api/library/box-art/{slug}", get(get_library_box_art))
+        .route("/api/world-map", post(post_world_map_patch))
+        .route("/api/world-map/new", post(post_world_map_new))
         .route("/api/library/export/{slug}", get(get_library_export))
         .route("/api/library/import", post(post_library_import))
         // Generated game assets live under /game-assets/* to avoid colliding
@@ -778,6 +780,77 @@ async fn post_activity_patch(
 }
 
 // ---- WebSocket chat ----------------------------------------------------
+
+/// Patch the world map. Accepts the entire world_map object (not a deep
+/// merge — the frontend sends the complete state after each edit).
+async fn post_world_map_patch(
+    State(s): State<AppState>,
+    axum::Json(patch): axum::Json<Value>,
+) -> impl IntoResponse {
+    let mut g = s.inner.lock().await;
+    let Some(m) = g.manifest.as_mut() else {
+        return (StatusCode::BAD_REQUEST, "no manifest").into_response();
+    };
+    match serde_json::from_value::<Option<game_manifest::WorldMap>>(patch.clone()) {
+        Ok(new) => m.world_map = new,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, format!("invalid world_map: {e}")).into_response()
+        }
+    }
+    if let Some(sess) = g.session.as_mut() {
+        sess.append_user_note("[creator edited world_map via visual editor]".to_string());
+    }
+    axum::Json(json!({ "ok": true })).into_response()
+}
+
+/// Create a new empty world map with one node per level.
+async fn post_world_map_new(State(s): State<AppState>) -> impl IntoResponse {
+    let mut g = s.inner.lock().await;
+    let Some(m) = g.manifest.as_mut() else {
+        return (StatusCode::BAD_REQUEST, "no manifest").into_response();
+    };
+    if m.world_map.is_some() {
+        return (StatusCode::CONFLICT, "world_map already exists").into_response();
+    }
+    // Auto-create one node per level, laid out horizontally.
+    let mut nodes = Vec::new();
+    let count = m.mission.levels.len().max(1);
+    let spacing = 500.0 / count.max(1) as f32;
+    for (i, level) in m.mission.levels.iter().enumerate() {
+        nodes.push(game_manifest::MapNode {
+            content: game_manifest::MapNodeContent::Level {
+                level_id: level.id.clone(),
+            },
+            label: if level.title.is_empty() {
+                level.id.clone()
+            } else {
+                level.title.clone()
+            },
+            x: 80.0 + i as f32 * spacing,
+            y: 240.0,
+            icon: None,
+            initially_unlocked: i == 0,
+        });
+    }
+    let paths: Vec<[usize; 2]> = (0..nodes.len().saturating_sub(1))
+        .map(|i| [i, i + 1])
+        .collect();
+    let new_map = game_manifest::WorldMap {
+        background_image: None,
+        background_color: "#2a4a2e".into(),
+        music: None,
+        nodes,
+        paths,
+        start_node: 0,
+    };
+    let resp = serde_json::to_value(&new_map).unwrap_or_default();
+    m.world_map = Some(new_map);
+    drop(m);
+    if let Some(sess) = g.session.as_mut() {
+        sess.append_user_note("[creator added world_map via editor]".to_string());
+    }
+    axum::Json(json!({ "ok": true, "world_map": resp })).into_response()
+}
 
 /// Export a library game as a downloadable .tar.gz archive.
 async fn get_library_export(Path(slug): Path<String>) -> Response {

@@ -6,6 +6,7 @@ import RefinePopover from './RefinePopover.vue';
 import LevelCard from './LevelCard.vue';
 import EntityCard from './EntityCard.vue';
 import ActivityCard from './ActivityCard.vue';
+import WorldMapEditor from './WorldMapEditor.vue';
 import IcmPanel from './IcmPanel.vue';
 const chat = useChat();
 
@@ -68,6 +69,10 @@ function toggleAudio(assetKey: string, filename: string) {
       <div style="font-weight: 600; font-size: 13px; margin-bottom: 2px;">{{ chat.manifest.mission.title }}</div>
       <div style="color: var(--muted); font-size: 12px; margin-bottom: 8px;">{{ chat.manifest.mission.description }}</div>
       <LevelCard v-for="(lvl, i) in chat.manifest.mission.levels" :key="lvl.id" :level="lvl" :index="i" />
+    </section>
+    <section v-if="chat.manifest">
+      <h3>World Map</h3>
+      <WorldMapEditor />
     </section>
     <section v-if="chat.manifest?.sfx">
       <h3>Sound effects</h3>

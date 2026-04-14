@@ -48,7 +48,34 @@ The brief (when present) has pitch, setting/vibe, an *AVOID* anti-prompt, a cast
 2. **Design activities** — the pedagogical core of the game. Every game MUST include at least one of *each* activity kind (Learn, See, Do, Ask), placed in the world as `ActivityTrigger` entities the player walks up to.
 3. **Generate assets** — call `generate_sprite` for the protagonist, antagonist, supporting character, each extra character, each enemy/collectible, each inanimate world object that needs a sprite (pickups, interactables, set-dressing that appears in the level), and each activity kind (e.g. book for Learn, screen for See, scroll for Do, question-mark for Ask). Call `generate_landscape` for backgrounds. For audio, call `generate_loop` (or `generate_music`) **once per audio loop id in the brief**, passing the loop's `id` as `save_as` and its description as the prompt. Record returned filenames.
 4. **Assemble levels** — tilemaps as rows of characters: `.` empty, `#` solid ground, `=` pass-through platform, `^` hazard spike. Place enemy/pickup/activity spawns at tile coordinates. Each spawn references an entity id from the catalog.
-5. **Finalize** — call `finalize_manifest` exactly once with the complete `GameManifest` JSON. This ends the session.
+5. **World map (optional)** — for games with 3+ levels, add an optional `world_map` for Super Mario World-style overworld navigation. See the World Map section below.
+6. **Finalize** — call `finalize_manifest` exactly once with the complete `GameManifest` JSON. This ends the session.
+
+# World map (optional overworld)
+
+Games with 3+ levels can include a `world_map` for node-based level selection instead of linear progression. When present, players navigate between map nodes and choose which level to play.
+
+```json
+"world_map": {
+  "background_image": "map_bg.png",
+  "background_color": "#2a4a2e",
+  "music": "map_theme",
+  "start_node": 0,
+  "nodes": [
+    { "level_id": "level_1", "label": "Town Square", "x": 120, "y": 300, "initially_unlocked": true },
+    { "level_id": "level_2", "label": "Dark Forest", "x": 300, "y": 200 },
+    { "level_id": "level_3", "label": "Dragon's Lair", "x": 480, "y": 120 }
+  ],
+  "paths": [[0, 1], [1, 2]]
+}
+```
+
+- **Positions** are in virtual pixels (viewport is 480px tall, width ~640-853px depending on aspect ratio). Place nodes within (40, 40)–(600, 440).
+- **Paths** are bidirectional edges as index pairs into `nodes`.
+- **start_node** (default 0) is always unlocked. Completing a level unlocks all connected nodes.
+- **initially_unlocked** can unlock extra starting nodes for branching paths.
+- Generate a `generate_landscape` for the map background and wire it into `background_image`.
+- Omit `world_map` entirely for 1–2 level games or when linear flow is preferred.
 
 # Activity kinds
 

@@ -36,6 +36,56 @@ pub struct GameManifest {
     /// Referenced from `Spawn::activity` by id.
     #[serde(default)]
     pub activities: Vec<Activity>,
+    /// Optional overworld map. When present, the runtime shows a
+    /// node-based world map between levels (Super Mario World style)
+    /// instead of linear progression.
+    #[serde(default)]
+    pub world_map: Option<WorldMap>,
+}
+
+/// A Super Mario World-style overworld map. Optional; when absent the
+/// runtime uses linear level progression.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldMap {
+    /// Background image asset key (resolved against `assets.sprites`).
+    #[serde(default)]
+    pub background_image: Option<String>,
+    /// Background color, hex RGB like "#2a4a2e".
+    #[serde(default = "default_map_bg")]
+    pub background_color: String,
+    /// Music asset key for the map screen.
+    #[serde(default)]
+    pub music: Option<String>,
+    /// Nodes on the map. Each links to a level by id.
+    pub nodes: Vec<MapNode>,
+    /// Paths between nodes as pairs of indices into `nodes`. Bidirectional.
+    pub paths: Vec<[usize; 2]>,
+    /// Index into `nodes` where the player starts.
+    #[serde(default)]
+    pub start_node: usize,
+}
+
+fn default_map_bg() -> String {
+    "#2a4a2e".into()
+}
+
+/// A single location on the overworld map.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MapNode {
+    /// The `Level::id` this node opens when the player enters it.
+    pub level_id: String,
+    /// Display label on the map.
+    #[serde(default)]
+    pub label: String,
+    /// Position in virtual pixels (viewport is 480px tall).
+    pub x: f32,
+    pub y: f32,
+    /// Sprite asset key for the node icon. If None, draws a default circle.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Whether this node is unlocked from the start.
+    #[serde(default)]
+    pub initially_unlocked: bool,
 }
 
 /// The two ways a `See` activity can present visual content to the player.

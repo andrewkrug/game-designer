@@ -6,7 +6,7 @@
 
 use game_manifest::{
     Activity, ActivityKind, Behavior, Entity, GameManifest, Level, LoadTiming, QuestLogEntry,
-    SeeTarget,
+    SeeTarget, WorldMap,
 };
 use macroquad::audio::{
     PlaySoundParams, Sound, load_sound, play_sound, stop_sound,
@@ -345,6 +345,8 @@ fn open_url(url: &str) {
 /// Phases of a play session. Transitions are driven by gameplay events
 /// (reaching exit, dying) and load-screen timing.
 enum Phase {
+    /// Overworld map — player picks the next level.
+    WorldMap,
     /// Pre-level: show the level's load screen for `timing`.
     LoadScreen {
         level_idx: usize,
@@ -359,6 +361,85 @@ enum Phase {
     MissionComplete { started: f64 },
     /// Terminal failure — auto-restarts after a hold.
     GameOver { started: f64 },
+}
+
+// ============================================================================
+// Overworld map state
+// ============================================================================
+
+struct MoveAnim {
+    target: usize,
+    src_x: f32,
+    src_y: f32,
+    progress: f32,
+}
+
+struct WorldMapState {
+    current_node: usize,
+    cleared: std::collections::HashSet<usize>,
+    unlocked: std::collections::HashSet<usize>,
+    player_x: f32,
+    player_y: f32,
+    moving_to: Option<MoveAnim>,
+    score: i32,
+}
+
+impl WorldMapState {
+    fn new(world_map: &WorldMap) -> Self {
+        let mut unlocked = std::collections::HashSet::new();
+        unlocked.insert(world_map.start_node);
+        for (i, node) in world_map.nodes.iter().enumerate() {
+            if node.initially_unlocked {
+                unlocked.insert(i);
+            }
+        }
+        let start = &world_map.nodes[world_map.start_node];
+        Self {
+            current_node: world_map.start_node,
+            cleared: std::collections::HashSet::new(),
+            unlocked,
+            player_x: start.x,
+            player_y: start.y,
+            moving_to: None,
+            score: 0,
+        }
+    }
+
+    fn mark_cleared(&mut self, node_idx: usize, world_map: &WorldMap) {
+        self.cleared.insert(node_idx);
+        for path in &world_map.paths {
+            if path[0] == node_idx {
+                self.unlocked.insert(path[1]);
+            }
+            if path[1] == node_idx {
+                self.unlocked.insert(path[0]);
+            }
+        }
+    }
+
+    fn neighbors(&self, world_map: &WorldMap) -> Vec<usize> {
+        let cur = self.current_node;
+        let mut out = Vec::new();
+        for path in &world_map.paths {
+            let neighbor = if path[0] == cur {
+                Some(path[1])
+            } else if path[1] == cur {
+                Some(path[0])
+            } else {
+                None
+            };
+            if let Some(n) = neighbor {
+                if self.unlocked.contains(&n) {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn level_idx_by_id(manifest: &GameManifest, level_id: &str) -> Option<usize> {
+    manifest.mission.levels.iter().position(|l| l.id == level_id)
 }
 
 /// All audio decoded once at startup. `music_tracks[key]` is a long loop;
@@ -577,10 +658,15 @@ pub async fn run() {
     let tile = manifest.world.tile_size as f32;
     assert!(!manifest.mission.levels.is_empty(), "mission has no levels");
 
-    let mut phase = Phase::LoadScreen {
-        level_idx: 0,
-        started: get_time(),
-        assets_ready: true, // we preload everything above
+    let mut map_state = manifest.world_map.as_ref().map(WorldMapState::new);
+    let mut phase = if manifest.world_map.is_some() {
+        Phase::WorldMap
+    } else {
+        Phase::LoadScreen {
+            level_idx: 0,
+            started: get_time(),
+            assets_ready: true,
+        }
     };
     let mut state = GameState::new(&manifest, &manifest.mission.levels[0], tile);
 
@@ -636,6 +722,90 @@ pub async fn run() {
         }
 
         match &mut phase {
+            Phase::WorldMap => {
+                let world_map = manifest.world_map.as_ref().unwrap();
+                let ms = map_state.as_mut().unwrap();
+
+                if let Some(k) = world_map.music.as_deref() {
+                    audio.play_music(k);
+                }
+
+                // Animate player movement between nodes
+                if let Some(ref mut anim) = ms.moving_to {
+                    anim.progress += dt * 3.0;
+                    let dst = &world_map.nodes[anim.target];
+                    if anim.progress >= 1.0 {
+                        ms.player_x = dst.x;
+                        ms.player_y = dst.y;
+                        ms.current_node = anim.target;
+                        ms.moving_to = None;
+                    } else {
+                        let t = anim.progress;
+                        ms.player_x = anim.src_x + (dst.x - anim.src_x) * t;
+                        ms.player_y = anim.src_y + (dst.y - anim.src_y) * t;
+                    }
+                } else {
+                    // D-pad navigation between connected unlocked nodes
+                    let neighbors = ms.neighbors(world_map);
+                    let cur = &world_map.nodes[ms.current_node];
+                    let best_in_dir = |dx: f32, dy: f32| -> Option<usize> {
+                        neighbors
+                            .iter()
+                            .copied()
+                            .filter(|&n| {
+                                let node = &world_map.nodes[n];
+                                (node.x - cur.x) * dx + (node.y - cur.y) * dy > 0.0
+                            })
+                            .min_by(|&a, &b| {
+                                let na = &world_map.nodes[a];
+                                let nb = &world_map.nodes[b];
+                                let da = (na.x - cur.x).powi(2) + (na.y - cur.y).powi(2);
+                                let db = (nb.x - cur.x).powi(2) + (nb.y - cur.y).powi(2);
+                                da.partial_cmp(&db).unwrap()
+                            })
+                    };
+
+                    let target = if is_key_pressed(KeyCode::Left) {
+                        best_in_dir(-1.0, 0.0)
+                    } else if is_key_pressed(KeyCode::Right) {
+                        best_in_dir(1.0, 0.0)
+                    } else if is_key_pressed(KeyCode::Up) {
+                        best_in_dir(0.0, -1.0)
+                    } else if is_key_pressed(KeyCode::Down) {
+                        best_in_dir(0.0, 1.0)
+                    } else {
+                        None
+                    };
+
+                    if let Some(t) = target {
+                        ms.moving_to = Some(MoveAnim {
+                            target: t,
+                            src_x: ms.player_x,
+                            src_y: ms.player_y,
+                            progress: 0.0,
+                        });
+                        audio.play_sfx(&manifest, SfxSlot::UiConfirm);
+                    }
+
+                    // Enter level
+                    let enter = is_key_pressed(KeyCode::Enter)
+                        || is_key_pressed(KeyCode::Space)
+                        || is_key_pressed(KeyCode::A);
+                    if enter {
+                        let node = &world_map.nodes[ms.current_node];
+                        if let Some(idx) = level_idx_by_id(&manifest, &node.level_id) {
+                            audio.stop_all_music();
+                            phase = Phase::LoadScreen {
+                                level_idx: idx,
+                                started: get_time(),
+                                assets_ready: true,
+                            };
+                        }
+                    }
+                }
+
+                draw_world_map(world_map, ms, &sprites);
+            }
             Phase::LoadScreen {
                 level_idx,
                 started,
@@ -712,18 +882,32 @@ pub async fn run() {
                 };
                 draw_overlay_banner("LEVEL CLEAR", &sub, GREEN);
                 if (get_time() - *started) > 2.2 {
-                    let next = *level_idx + 1;
-                    if next < manifest.mission.levels.len() {
-                        phase = Phase::LoadScreen {
-                            level_idx: next,
-                            started: get_time(),
-                            assets_ready: true,
-                        };
+                    if let Some(ref world_map) = manifest.world_map {
+                        // Return to the overworld map
+                        let ms = map_state.as_mut().unwrap();
+                        ms.score += state.score;
+                        let level_id = &manifest.mission.levels[*level_idx].id;
+                        if let Some(ni) = world_map.nodes.iter().position(|n| n.level_id == *level_id) {
+                            ms.mark_cleared(ni, world_map);
+                        }
+                        if ms.cleared.len() == world_map.nodes.len() {
+                            audio.play_sfx(&manifest, SfxSlot::MissionComplete);
+                            phase = Phase::MissionComplete { started: get_time() };
+                        } else {
+                            phase = Phase::WorldMap;
+                        }
                     } else {
-                        audio.play_sfx(&manifest, SfxSlot::MissionComplete);
-                        phase = Phase::MissionComplete {
-                            started: get_time(),
-                        };
+                        let next = *level_idx + 1;
+                        if next < manifest.mission.levels.len() {
+                            phase = Phase::LoadScreen {
+                                level_idx: next,
+                                started: get_time(),
+                                assets_ready: true,
+                            };
+                        } else {
+                            audio.play_sfx(&manifest, SfxSlot::MissionComplete);
+                            phase = Phase::MissionComplete { started: get_time() };
+                        }
                     }
                 }
             }
@@ -740,11 +924,16 @@ pub async fn run() {
                     || is_key_pressed(KeyCode::A)
                     || is_key_pressed(KeyCode::Space);
                 if cont && (get_time() - *started) > 1.0 {
-                    phase = Phase::LoadScreen {
-                        level_idx: 0,
-                        started: get_time(),
-                        assets_ready: true,
-                    };
+                    if manifest.world_map.is_some() {
+                        map_state = manifest.world_map.as_ref().map(WorldMapState::new);
+                        phase = Phase::WorldMap;
+                    } else {
+                        phase = Phase::LoadScreen {
+                            level_idx: 0,
+                            started: get_time(),
+                            assets_ready: true,
+                        };
+                    }
                 }
             }
             Phase::GameOver { started } => {
@@ -754,11 +943,15 @@ pub async fn run() {
                     || is_key_pressed(KeyCode::A)
                     || is_key_pressed(KeyCode::Space);
                 if retry && (get_time() - *started) > 0.8 {
-                    phase = Phase::LoadScreen {
-                        level_idx: 0,
-                        started: get_time(),
-                        assets_ready: true,
-                    };
+                    if manifest.world_map.is_some() {
+                        phase = Phase::WorldMap;
+                    } else {
+                        phase = Phase::LoadScreen {
+                            level_idx: 0,
+                            started: get_time(),
+                            assets_ready: true,
+                        };
+                    }
                 }
             }
         }
@@ -906,6 +1099,126 @@ fn draw_bindings_overlay(b: &Bindings, active: Action) {
             18.0,
             Color::new(0.8, 0.9, 1.0, 1.0),
         );
+    }
+}
+
+fn draw_world_map(
+    world_map: &WorldMap,
+    ms: &WorldMapState,
+    sprites: &HashMap<String, Texture2D>,
+) {
+    let bg = parse_hex(&world_map.background_color).unwrap_or(Color::new(0.16, 0.29, 0.18, 1.0));
+    clear_background(bg);
+    set_virtual_camera();
+
+    // Background image
+    if let Some(key) = world_map.background_image.as_deref() {
+        if let Some(tex) = sprites.get(key) {
+            let (tw, th) = (tex.width(), tex.height());
+            let scale = (vw() / tw).max(vh() / th);
+            let dw = tw * scale;
+            let dh = th * scale;
+            draw_texture_ex(
+                tex,
+                (vw() - dw) * 0.5,
+                (vh() - dh) * 0.5,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    // Paths as lines
+    for path in &world_map.paths {
+        let a = &world_map.nodes[path[0]];
+        let b = &world_map.nodes[path[1]];
+        let both_unlocked =
+            ms.unlocked.contains(&path[0]) && ms.unlocked.contains(&path[1]);
+        let color = if both_unlocked {
+            Color::new(1.0, 1.0, 1.0, 0.8)
+        } else {
+            Color::new(0.5, 0.5, 0.5, 0.4)
+        };
+        for offset in [-1.0_f32, 0.0, 1.0] {
+            draw_line(a.x, a.y + offset, b.x, b.y + offset, 2.0, color);
+        }
+    }
+
+    // Nodes
+    for (i, node) in world_map.nodes.iter().enumerate() {
+        let unlocked = ms.unlocked.contains(&i);
+        let cleared = ms.cleared.contains(&i);
+        let is_current = i == ms.current_node;
+
+        if let Some(key) = node.icon.as_deref() {
+            if let Some(tex) = sprites.get(key) {
+                let size = 32.0;
+                let alpha = if unlocked { 1.0 } else { 0.3 };
+                draw_texture_ex(
+                    tex,
+                    node.x - size * 0.5,
+                    node.y - size * 0.5,
+                    Color::new(1.0, 1.0, 1.0, alpha),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(size, size)),
+                        ..Default::default()
+                    },
+                );
+            }
+        } else {
+            let color = if cleared {
+                GOLD
+            } else if unlocked {
+                WHITE
+            } else {
+                Color::new(0.4, 0.4, 0.4, 0.6)
+            };
+            draw_circle(node.x, node.y, 14.0, color);
+            draw_circle_lines(node.x, node.y, 14.0, 2.0, BLACK);
+        }
+
+        if cleared {
+            draw_text("*", node.x - 5.0, node.y + 6.0, 20.0, GREEN);
+        }
+
+        if !node.label.is_empty() && unlocked {
+            let dim = measure_text(&node.label, None, 14, 1.0);
+            draw_text(
+                &node.label,
+                node.x - dim.width * 0.5,
+                node.y + 26.0,
+                14.0,
+                WHITE,
+            );
+        }
+
+        if !unlocked {
+            draw_circle(node.x, node.y, 10.0, Color::new(0.3, 0.3, 0.3, 0.8));
+            draw_text("?", node.x - 4.0, node.y + 5.0, 16.0, GRAY);
+        }
+
+        if is_current && ms.moving_to.is_none() {
+            let pulse = (get_time() * 3.0).sin() as f32 * 0.3 + 0.7;
+            draw_circle_lines(node.x, node.y, 20.0, 3.0, Color::new(1.0, 1.0, 0.2, pulse));
+        }
+    }
+
+    // Player token
+    draw_circle(ms.player_x, ms.player_y, 8.0, YELLOW);
+    draw_circle_lines(ms.player_x, ms.player_y, 8.0, 2.0, BLACK);
+
+    // HUD
+    let hint = btn(
+        "Arrows to move  ·  Enter to play",
+        "D-pad to move  ·  A to play",
+    );
+    draw_centered_text(&hint, vh() - 30.0, 16.0, Color::new(1.0, 1.0, 1.0, 0.7));
+
+    if ms.score > 0 {
+        draw_text(&format!("SCORE {}", ms.score), 16.0, 28.0, 24.0, WHITE);
     }
 }
 

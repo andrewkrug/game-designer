@@ -13,12 +13,20 @@ const NODE_R = 16;
 
 const selected = ref<number | null>(null);
 const dragging = ref<number | null>(null);
-const addingPath = ref<number | null>(null); // first node of a path being created
+const addingPath = ref<number | null>(null);
 const fullscreen = ref(false);
+const curvedPaths = ref(true);
 const forceLayout = ref(false);
 let animFrame = 0;
 
 const wm = computed(() => chat.manifest?.world_map ?? null);
+
+const bgUrl = computed(() => {
+  if (!wm.value?.background_image || !chat.manifest) return null;
+  const key = wm.value.background_image;
+  const file = chat.manifest.assets.sprites[key] ?? key;
+  return `/game-assets/${file}`;
+});
 
 // --- API ---
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -49,6 +57,27 @@ async function createMap() {
 }
 
 // --- Node editing ---
+function pathD(a: number, b: number): string {
+  if (!wm.value) return '';
+  const na = wm.value.nodes[a];
+  const nb = wm.value.nodes[b];
+  if (!na || !nb) return '';
+  if (!curvedPaths.value) {
+    return `M ${na.x} ${na.y} L ${nb.x} ${nb.y}`;
+  }
+  // Quadratic bezier curve — control point offset perpendicular to the line
+  const mx = (na.x + nb.x) / 2;
+  const my = (na.y + nb.y) / 2;
+  const dx = nb.x - na.x;
+  const dy = nb.y - na.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  const offset = dist * 0.2; // curve amount proportional to distance
+  // Perpendicular direction
+  const px = -dy / dist * offset;
+  const py = dx / dist * offset;
+  return `M ${na.x} ${na.y} Q ${mx + px} ${my + py} ${nb.x} ${nb.y}`;
+}
+
 function nodeColor(i: number): string {
   const n = wm.value!.nodes[i];
   if (i === wm.value!.start_node) return '#f6cd6b'; // gold - start
@@ -237,6 +266,7 @@ function setNodeType(i: number, type: 'level' | 'activity') {
       <button :class="{ active: addingPath !== null }" @click="addingPath = addingPath === null ? -1 : null">
         {{ addingPath !== null ? 'Cancel Path' : '+ Path' }}
       </button>
+      <button @click="curvedPaths = !curvedPaths">{{ curvedPaths ? 'Straight' : 'Curved' }}</button>
       <span class="muted" v-if="addingPath !== null">Click two nodes to connect</span>
       <span class="spacer"></span>
       <button @click="fullscreen = !fullscreen">{{ fullscreen ? 'Collapse' : 'Expand' }}</button>
@@ -249,13 +279,22 @@ function setNodeType(i: number, type: 'level' | 'activity') {
       @mouseleave="onSvgMouseUp"
       @dblclick="addNode"
     >
+      <!-- Background: image if set, otherwise solid color -->
       <rect :width="SVG_W" :height="SVG_H" :fill="wm.background_color || '#2a4a2e'" rx="8" />
+      <image
+        v-if="bgUrl"
+        :href="bgUrl"
+        :width="SVG_W" :height="SVG_H"
+        preserveAspectRatio="xMidYMid slice"
+        rx="8"
+        style="opacity: 0.85; pointer-events: none;"
+      />
 
-      <!-- Paths -->
-      <line
+      <!-- Paths (curved or straight) -->
+      <path
         v-for="(p, pi) in wm.paths" :key="'p'+pi"
-        :x1="wm.nodes[p[0]]?.x" :y1="wm.nodes[p[0]]?.y"
-        :x2="wm.nodes[p[1]]?.x" :y2="wm.nodes[p[1]]?.y"
+        :d="pathD(p[0], p[1])"
+        fill="none"
         stroke="rgba(255,255,255,0.5)" stroke-width="3" stroke-linecap="round"
       />
 

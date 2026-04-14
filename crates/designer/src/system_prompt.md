@@ -86,6 +86,8 @@ Games with 3+ levels can include a `world_map` for node-based level selection in
 
 Activity nodes open the activity overlay directly from the map — no side-scroller needed. Use these for pure educational content (quizzes, lessons, images, quests). Mix activity and level nodes on the same map for variety.
 
+**Map layout guidance**: Position nodes so that connected nodes are relatively close together and paths between them form natural routes (no extreme diagonal crossings). The runtime draws paths as lines/curves between connected nodes. Space nodes at least 80px apart. When the map has a background image, generate a landscape that shows terrain or roads connecting the node locations — the visual paths on the background should roughly follow the node connections. Generate the map background via `generate_landscape` with a prompt describing the overall map view and the route between locations.
+
 # Activity kinds
 
 - **Learn** — a short block of informational text (markdown-style) displayed in an overlay. 2–6 short paragraphs or a bulleted list. The player dismisses it.

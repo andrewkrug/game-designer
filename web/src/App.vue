@@ -8,11 +8,18 @@ import Toasts from './components/Toasts.vue';
 import GameLibrary from './components/GameLibrary.vue';
 
 const chat = useChat();
-const previewOpen = ref(false);
 const chatCollapsed = ref(false);
 // Show the library landing until the creator picks a game or says skip.
 const showLibrary = ref(true);
 onMounted(() => chat.connect());
+
+async function launchPreview() {
+  const res = await fetch('/api/preview/launch', { method: 'POST' });
+  if (!res.ok) {
+    // Fallback: open the preview path directly
+    window.open('/preview/', '_blank');
+  }
+}
 
 async function saveToLibrary() {
   const res = await fetch('/api/library/save', { method: 'POST' });
@@ -48,7 +55,7 @@ async function saveToLibrary() {
       <button @click="saveToLibrary" :disabled="!chat.manifest" title="Snapshot current game into library">
         Save
       </button>
-      <button :disabled="!chat.built" @click="previewOpen = true" title="Preview the built game">
+      <button :disabled="!chat.built" @click="launchPreview" title="Launch game in a new browser window">
         Preview
       </button>
       <button
@@ -61,7 +68,6 @@ async function saveToLibrary() {
     </div>
     <ChatPane />
     <Sidebar />
-    <PreviewOverlay :open="previewOpen" :built="chat.built" @close="previewOpen = false" />
     <Toasts />
   </div>
 </template>

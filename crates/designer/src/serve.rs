@@ -148,6 +148,7 @@ pub async fn serve(cfg: ServeConfig) -> Result<()> {
         .route("/api/library/delete", post(post_library_delete))
         .route("/api/library/box-art", post(post_library_box_art))
         .route("/api/library/box-art/{slug}", get(get_library_box_art))
+        .route("/api/preview/launch", post(post_preview_launch))
         .route("/api/world-map", post(post_world_map_patch))
         .route("/api/world-map/new", post(post_world_map_new))
         .route("/api/library/export/{slug}", get(get_library_export))
@@ -780,6 +781,52 @@ async fn post_activity_patch(
 }
 
 // ---- WebSocket chat ----------------------------------------------------
+
+/// Launch the game preview: build dist/, start a Python HTTP server on
+/// :8080, and open the browser. Uses the real dist/ directory (not the
+/// embedded preview), so the game runs exactly as it would for end users.
+async fn post_preview_launch(State(s): State<AppState>) -> impl IntoResponse {
+    // Build dist/ from the current manifest.
+    {
+        let guard = s.inner.lock().await;
+        let Some(m) = guard.manifest.as_ref() else {
+            return (StatusCode::BAD_REQUEST, "no manifest").into_response();
+        };
+        if let Err(e) = builder::assemble(&s.out_dir, m) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("build: {e:#}")).into_response();
+        }
+    }
+    // Kill any existing preview server on :8080.
+    let _ = std::process::Command::new("lsof")
+        .args(["-ti", ":8080"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let pids = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !pids.is_empty() {
+                std::process::Command::new("kill")
+                    .args(pids.split('\n'))
+                    .output()
+                    .ok()
+            } else {
+                None
+            }
+        });
+    // Spawn Python HTTP server in the background.
+    let out_dir = s.out_dir.clone();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("python3")
+            .args(["-m", "http.server", "8080"])
+            .current_dir(&out_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    });
+    // Give the server a moment to start, then open the browser.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    launch_chrome_app("http://127.0.0.1:8080");
+    axum::Json(json!({ "ok": true, "url": "http://127.0.0.1:8080" })).into_response()
+}
 
 /// Patch the world map. Accepts the entire world_map object (not a deep
 /// merge — the frontend sends the complete state after each edit).

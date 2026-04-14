@@ -108,6 +108,35 @@ async function remove(slug: string, ev: Event) {
   else { toasts.push('err', `delete failed: ${res.status}`); }
 }
 
+function exportGame(slug: string, ev: Event) {
+  ev.stopPropagation();
+  window.open(`/api/library/export/${encodeURIComponent(slug)}`, '_blank');
+}
+
+const fileInput = ref<HTMLInputElement | null>(null);
+
+async function importGame() {
+  const input = fileInput.value;
+  if (!input?.files?.length) return;
+  const file = input.files[0];
+  const form = new FormData();
+  form.append('file', file);
+  toasts.push('info', `importing ${file.name}…`);
+  try {
+    const res = await fetch('/api/library/import', { method: 'POST', body: form });
+    if (res.ok) {
+      const body = await res.json();
+      toasts.push('ok', `imported ${body.slug}`);
+      await refresh();
+    } else {
+      toasts.push('err', `import failed: ${await res.text()}`);
+    }
+  } catch (e: any) {
+    toasts.push('err', `import error: ${e.message}`);
+  }
+  input.value = '';
+}
+
 function formatDate(iso: string): string {
   try { return new Date(iso).toLocaleString(); } catch { return iso; }
 }
@@ -125,6 +154,8 @@ onMounted(refresh);
       <div class="new-game">
         <input v-model="newSlug" placeholder="new-game-slug" @keydown.enter="createNew" />
         <button class="primary" :disabled="!newSlug.trim()" @click="createNew">+ New Game</button>
+        <button @click="fileInput?.click()">Import .tar.gz</button>
+        <input ref="fileInput" type="file" accept=".tar.gz,.tgz" style="display:none" @change="importGame" />
         <button @click="emit('opened')">Skip →</button>
       </div>
     </div>
@@ -161,6 +192,7 @@ onMounted(refresh);
           </div>
           <div class="updated">updated {{ formatDate(g.updated_at) }}</div>
         </div>
+        <button class="export-btn" @click="exportGame(g.slug, $event)" title="Export as .tar.gz">↓</button>
         <button class="trash" @click="remove(g.slug, $event)" title="Move to trash">🗑</button>
       </div>
     </div>
@@ -207,6 +239,13 @@ onMounted(refresh);
 .meta .slug .version { background: var(--panel-2); padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); }
 .meta .stats { color: var(--muted); font-size: 12px; margin-top: 6px; }
 .meta .updated { color: var(--muted); font-size: 11px; margin-top: 2px; opacity: 0.7; }
+.export-btn {
+  position: absolute; top: 8px; right: 42px; padding: 4px 8px;
+  background: rgba(0,0,0,0.55); border-color: transparent; opacity: 0;
+  transition: opacity 120ms ease; font-size: 14px;
+}
+.card:hover .export-btn { opacity: 1; }
+.export-btn:hover { background: rgba(122,162,255,0.25); }
 .trash {
   position: absolute; top: 8px; right: 8px; padding: 4px 8px;
   background: rgba(0,0,0,0.55); border-color: transparent; opacity: 0;

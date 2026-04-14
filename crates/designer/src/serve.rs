@@ -148,6 +148,8 @@ pub async fn serve(cfg: ServeConfig) -> Result<()> {
         .route("/api/library/delete", post(post_library_delete))
         .route("/api/library/box-art", post(post_library_box_art))
         .route("/api/library/box-art/{slug}", get(get_library_box_art))
+        .route("/api/library/export/{slug}", get(get_library_export))
+        .route("/api/library/import", post(post_library_import))
         // Generated game assets live under /game-assets/* to avoid colliding
         // with the Vite bundle's /assets/*.
         .route("/game-assets/{*path}", get(serve_asset))
@@ -776,6 +778,134 @@ async fn post_activity_patch(
 }
 
 // ---- WebSocket chat ----------------------------------------------------
+
+/// Export a library game as a downloadable .tar.gz archive.
+async fn get_library_export(Path(slug): Path<String>) -> Response {
+    let dir = match crate::library::game_dir(&slug) {
+        Ok(d) => d,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
+    if !dir.join("manifest.json").exists() {
+        return (StatusCode::NOT_FOUND, format!("no game '{slug}'")).into_response();
+    }
+    // Pack to a temp file, then stream it back.
+    let tmp = std::env::temp_dir().join(format!("{slug}.tar.gz"));
+    if let Err(e) = crate::package::pack(&dir, &tmp) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
+    }
+    match tokio::fs::read(&tmp).await {
+        Ok(bytes) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/gzip")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{slug}.tar.gz\""),
+                )
+                .body(Body::from(bytes))
+                .unwrap()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Import a .tar.gz game archive into the library.
+async fn post_library_import(
+    mut multipart: axum::extract::Multipart,
+) -> impl IntoResponse {
+    // Read the uploaded file from the multipart form.
+    let mut data = Vec::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") || data.is_empty() {
+            match field.bytes().await {
+                Ok(b) => data = b.to_vec(),
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("read field: {e}")).into_response()
+                }
+            }
+        }
+    }
+    if data.is_empty() {
+        return (StatusCode::BAD_REQUEST, "no file uploaded").into_response();
+    }
+    // Write to a temp file and unpack.
+    let tmp = std::env::temp_dir().join(format!("import-{}.tar.gz", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &data) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("write tmp: {e}")).into_response();
+    }
+    // Unpack to a temp dir first to read the manifest and get the slug.
+    let scratch = std::env::temp_dir().join(format!("import-scratch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    match crate::package::unpack(&tmp, &scratch) {
+        Ok(_) => {}
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir_all(&scratch);
+            return (StatusCode::BAD_REQUEST, format!("unpack: {e}")).into_response();
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    // Read the manifest to get the game slug.
+    let manifest_path = scratch.join("manifest.json");
+    let slug = if manifest_path.exists() {
+        match std::fs::read(&manifest_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<game_manifest::GameManifest>(&b).ok())
+        {
+            Some(m) => {
+                if m.name.is_empty() {
+                    "imported-game".to_string()
+                } else {
+                    m.name
+                }
+            }
+            None => "imported-game".to_string(),
+        }
+    } else {
+        let _ = std::fs::remove_dir_all(&scratch);
+        return (StatusCode::BAD_REQUEST, "archive has no manifest.json").into_response();
+    };
+    // Move into the library.
+    let lib_dir = match crate::library::game_dir(&slug) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
+        }
+    };
+    if lib_dir.exists() {
+        let _ = std::fs::remove_dir_all(&lib_dir);
+    }
+    if let Err(e) = std::fs::rename(&scratch, &lib_dir) {
+        // rename may fail across filesystems; fall back to copy
+        let _ = crate::package::unpack(
+            &std::env::temp_dir().join(format!("import-{}.tar.gz", std::process::id())),
+            &lib_dir,
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+        if !lib_dir.join("manifest.json").exists() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("move to library: {e}"),
+            )
+                .into_response();
+        }
+    }
+    // Write meta.json.
+    let meta = json!({
+        "slug": slug,
+        "title": slug,
+        "version": "0.1.0",
+        "updated_at": chrono::Utc::now().to_rfc3339(),
+    });
+    let _ = std::fs::write(
+        lib_dir.join("meta.json"),
+        serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+    );
+    tracing::info!(slug = %slug, "imported game into library");
+    axum::Json(json!({ "ok": true, "slug": slug })).into_response()
+}
 
 async fn ws_chat(ws: WebSocketUpgrade, State(s): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, s))

@@ -728,9 +728,13 @@ impl AudioBank {
     /// bleeds across load screens / game over / level changes.
     fn stop_all_music(&mut self) {
         info!("[audio] stop_all_music (was: {:?})", self.now_playing);
-        // Stop EVERY music track — not just the tracked one — to catch
-        // any orphaned playback from race conditions.
+        // Stop EVERY music track AND every SFX track — nuclear option
+        // to guarantee silence before the next screen's audio starts.
         for s in self.music.values() {
+            stop_sound(s);
+            set_sound_volume(s, 0.0);
+        }
+        for s in self.sfx.values() {
             stop_sound(s);
             set_sound_volume(s, 0.0);
         }

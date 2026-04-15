@@ -741,7 +741,11 @@ impl AudioBank {
             return;
         }
         info!("[audio] play_music '{}' (was: {:?})", key, self.now_playing);
-        self.stop_all_music();
+        if self.now_playing.is_some() {
+            // Only stop when switching — avoids redundant stop when
+            // nothing is playing (prevents killing a just-started track).
+            self.stop_all_music();
+        }
         self.now_playing = Some(key.to_string());
         if self.music_enabled {
             if let Some(s) = self.music.get(key) {
@@ -1206,10 +1210,11 @@ pub async fn run() {
             } => {
                 let level = &manifest.mission.levels[*level_idx];
                 let elapsed = (get_time() - *started) as f32;
-                // Stop any leftover music on the first frame of the load screen.
-                // Use a tight threshold so this only fires once.
-                if elapsed < 0.017 && audio.now_playing.is_some() {
-                    audio.stop_all_music();
+                // Stop music on LoadScreen entry — only if something is playing.
+                if elapsed < 0.017 {
+                    if audio.now_playing.is_some() {
+                        audio.stop_all_music();
+                    }
                 }
                 let timing = &level.load_screen.timing;
                 let advance = match timing {

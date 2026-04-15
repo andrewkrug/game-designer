@@ -1269,15 +1269,6 @@ pub async fn run() {
                     .and_then(|k| sprites.get(k));
                 let result = update(&mut state, &manifest, level, dt, tile, &mut audio, &bindings);
                 draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
-                // Check if pause menu selected "Return to Map"
-                if let Overlay::Paused { selected } = &state.overlay {
-                    if *selected == 1 && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::A)) {
-                        state.overlay = Overlay::None;
-                        if manifest.world_map.is_some() {
-                            phase = Phase::WorldMap;
-                        }
-                    }
-                }
                 match result {
                     TickOutcome::Continue => {}
                     TickOutcome::LevelCleared => {
@@ -1413,6 +1404,15 @@ pub async fn run() {
                     } else {
                         phase = Phase::WorldMap;
                     }
+                }
+            }
+        }
+        // Handle "Return to Map" from pause menu (outside match to avoid borrow conflict)
+        if let Overlay::Paused { selected } = &state.overlay {
+            if *selected == 1 && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space)) {
+                state.overlay = Overlay::None;
+                if manifest.world_map.is_some() {
+                    phase = Phase::WorldMap;
                 }
             }
         }

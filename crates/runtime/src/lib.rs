@@ -2416,6 +2416,27 @@ fn move_and_collide(a: &mut Actor, level: &Level, tile: f32, on_ground: &mut boo
     resolve_axis(a, level, tile, true);
     a.y += a.vy * dt;
     *on_ground = resolve_axis(a, level, tile, false);
+
+    // Clamp to level bounds — prevent running off edges.
+    let level_w = level.width as f32 * tile;
+    let level_h = level.height as f32 * tile;
+    if a.x < 0.0 {
+        a.x = 0.0;
+        a.vx = 0.0;
+    }
+    if a.x + a.w > level_w {
+        a.x = level_w - a.w;
+        a.vx = 0.0;
+    }
+    if a.y < 0.0 {
+        a.y = 0.0;
+        a.vy = 0.0;
+    }
+    if a.y + a.h > level_h {
+        a.y = level_h - a.h;
+        a.vy = 0.0;
+        *on_ground = true;
+    }
 }
 
 fn resolve_axis(a: &mut Actor, level: &Level, tile: f32, axis_x: bool) -> bool {

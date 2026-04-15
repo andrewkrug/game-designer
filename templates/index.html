@@ -151,18 +151,33 @@
     };
 
     // Track which logical keys are currently "held" so we emit one
-    // keydown / one keyup per transition.
+    // keydown / one keyup per transition. With repeat delay for menus.
     const held = new Set();
+    const lastPress = {};
+    const REPEAT_DELAY = 200; // ms before first repeat
+    const REPEAT_RATE = 100;  // ms between repeats
 
     function press(key, code, down) {
       const id = code;
+      const now = performance.now();
       if (down && !held.has(id)) {
         held.add(id);
+        lastPress[id] = now;
         const e = new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true });
         canvas.dispatchEvent(e);
         window.dispatchEvent(e);
+      } else if (down && held.has(id)) {
+        // Key held — emit repeat after delay
+        const elapsed = now - (lastPress[id] || 0);
+        if (elapsed > REPEAT_DELAY) {
+          lastPress[id] = now - REPEAT_DELAY + REPEAT_RATE;
+          const e = new KeyboardEvent('keydown', { key, code, repeat: true, bubbles: true, cancelable: true });
+          canvas.dispatchEvent(e);
+          window.dispatchEvent(e);
+        }
       } else if (!down && held.has(id)) {
         held.delete(id);
+        delete lastPress[id];
         const e = new KeyboardEvent('keyup', { key, code, bubbles: true, cancelable: true });
         canvas.dispatchEvent(e);
         window.dispatchEvent(e);

@@ -1257,6 +1257,10 @@ pub async fn run() {
                 }
             }
             Phase::Playing { level_idx } => {
+                // Pause check
+                if bindings.is_pressed(Action::Pause) && matches!(state.overlay, Overlay::None) {
+                    state.overlay = Overlay::Paused { selected: 0 };
+                }
                 let level = &manifest.mission.levels[*level_idx];
                 let bg = level_bg_color(&manifest, level);
                 let bg_img = level
@@ -1265,6 +1269,15 @@ pub async fn run() {
                     .and_then(|k| sprites.get(k));
                 let result = update(&mut state, &manifest, level, dt, tile, &mut audio, &bindings);
                 draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
+                // Check if pause menu selected "Return to Map"
+                if let Overlay::Paused { selected } = &state.overlay {
+                    if *selected == 1 && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::A)) {
+                        state.overlay = Overlay::None;
+                        if manifest.world_map.is_some() {
+                            phase = Phase::WorldMap;
+                        }
+                    }
+                }
                 match result {
                     TickOutcome::Continue => {}
                     TickOutcome::LevelCleared => {
@@ -1952,6 +1965,9 @@ enum Overlay {
         correct: bool,
         explanation: String,
     },
+    Paused {
+        selected: usize, // 0=Resume, 1=Return to Map
+    },
     Story {
         title: String,
         pages: Vec<String>,
@@ -2352,6 +2368,23 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
             {
                 s.overlay = Overlay::None;
             }
+        }
+        Overlay::Paused { selected } => {
+            let nav_up = is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W);
+            let nav_down = is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S);
+            if nav_up && *selected > 0 { *selected -= 1; }
+            if nav_down && *selected < 1 { *selected += 1; }
+            let confirm = is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::Space)
+                || is_key_pressed(KeyCode::A);
+            let cancel = is_key_pressed(KeyCode::Escape)
+                || is_key_pressed(KeyCode::B);
+            if cancel || (confirm && *selected == 0) {
+                // Resume
+                s.overlay = Overlay::None;
+            }
+            // "Return to Map" is handled by the caller checking selected == 1 + confirm
+            // since it needs to change the phase, which update_overlay can't do.
         }
         Overlay::Story {
             pages,
@@ -2870,6 +2903,32 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             draw_text(label, x + 16.0, y + 32.0, 26.0, color);
             wrap_text_in_box(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE, y + h - 24.0);
             draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
+        }
+        Overlay::Paused { selected } => {
+            draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(0.0, 0.0, 0.0, 0.7));
+            let (w, h) = (300.0, 160.0);
+            let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
+            draw_panel(x, y, w, h);
+            draw_centered_text("PAUSED", y + 30.0, 28.0, WHITE);
+            let options = ["Resume", "Return to Map"];
+            for (i, opt) in options.iter().enumerate() {
+                let oy = y + 70.0 + i as f32 * 32.0;
+                let is_sel = i == *selected;
+                if is_sel {
+                    draw_rectangle(x + 16.0, oy - 16.0, w - 32.0, 28.0,
+                        Color::new(0.3, 0.4, 0.8, 0.4));
+                }
+                draw_text(
+                    &format!("{} {opt}", if is_sel { ">" } else { " " }),
+                    x + 30.0, oy, 20.0,
+                    if is_sel { YELLOW } else { WHITE },
+                );
+            }
+            draw_text(
+                &btn("arrows select  ·  Enter confirm  ·  Esc resume",
+                     "D-pad select  ·  A confirm  ·  B resume"),
+                x + 16.0, y + h - 16.0, 11.0, GRAY,
+            );
         }
         Overlay::Story {
             title,

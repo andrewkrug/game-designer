@@ -1208,6 +1208,10 @@ pub async fn run() {
             } => {
                 let level = &manifest.mission.levels[*level_idx];
                 let elapsed = (get_time() - *started) as f32;
+                // Stop any leftover music on the first frame of the load screen.
+                if elapsed < 0.05 {
+                    audio.stop_all_music();
+                }
                 let timing = &level.load_screen.timing;
                 let advance = match timing {
                     LoadTiming::Realtime { min_seconds } => {

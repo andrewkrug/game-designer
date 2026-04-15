@@ -36,6 +36,10 @@ pub struct GameManifest {
     /// Referenced from `Spawn::activity` by id.
     #[serde(default)]
     pub activities: Vec<Activity>,
+    /// Optional companion character who provides exposition, hints, and
+    /// commentary throughout the game.
+    #[serde(default)]
+    pub companion: Option<Companion>,
     /// Optional overworld map. When present, the runtime shows a
     /// node-based world map between levels (Super Mario World style)
     /// instead of linear progression.
@@ -145,6 +149,23 @@ pub struct Tooltip {
     pub orientation: String,
 }
 
+/// A companion character who accompanies the player throughout the game,
+/// providing hints, exposition, and commentary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Companion {
+    /// Display name (e.g. "Brioche the Wise").
+    pub name: String,
+    /// Sprite asset key for the companion's avatar.
+    pub sprite: String,
+    /// Short greeting shown when the game starts.
+    #[serde(default)]
+    pub greeting: String,
+    /// Commentary lines for See/URL activities (shown alongside the browser).
+    /// Keyed by activity id.
+    #[serde(default)]
+    pub see_comments: std::collections::BTreeMap<String, String>,
+}
+
 fn default_orientation() -> String {
     "horizontal".into()
 }
@@ -193,6 +214,10 @@ pub enum ActivityKind {
         explanation: String,
         #[serde(default)]
         reward_score: i32,
+        /// Optional hint provided by the companion character when the
+        /// player presses H / Select.
+        #[serde(default)]
+        hint: String,
     },
     /// Paginated story: a character appears on screen and narrates pages
     /// of text. The player presses A/Enter to advance through pages.

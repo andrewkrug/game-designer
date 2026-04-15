@@ -723,6 +723,10 @@ impl AudioBank {
         for s in self.music.values() {
             stop_sound(s);
         }
+        // Also stop any active SFX to prevent bleed.
+        if let Some((ref snd, _)) = self.active_sfx.take() {
+            stop_sound(snd);
+        }
         self.now_playing = None;
     }
 
@@ -1771,8 +1775,9 @@ enum Overlay {
         answered: Option<usize>,
         selected: usize,
         activity_id: String,
-        /// Cooldown timer to prevent D-pad rapid-fire navigation.
         last_nav: f64,
+        hint: String,
+        show_hint: bool,
     },
     QuestAdded {
         title: String,
@@ -2113,6 +2118,7 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
             correct,
             explanation,
             reward_score,
+            hint,
         } => {
             s.overlay = Overlay::Ask {
                 title: act.title.clone(),
@@ -2125,6 +2131,8 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
                 selected: 0,
                 activity_id: act.id.clone(),
                 last_nav: 0.0,
+                hint: hint.clone(),
+                show_hint: false,
             };
         }
         ActivityKind::Story {
@@ -2203,8 +2211,15 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
             answered,
             selected,
             activity_id,
+            hint,
+            show_hint,
+            last_nav,
             ..
         } => {
+            // H key toggles hint from companion
+            if is_key_pressed(KeyCode::H) && !hint.is_empty() {
+                *show_hint = !*show_hint;
+            }
             if answered.is_some() {
                 return;
             }
@@ -2592,9 +2607,11 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             question,
             options,
             selected,
+            hint,
+            show_hint,
             ..
         } => {
-            let (w, h) = (560.0, 320.0);
+            let (w, h) = (560.0, 340.0);
             let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(&format!("ASK — {title}"), x + 16.0, y + 28.0, 22.0, YELLOW);
@@ -2602,7 +2619,6 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             for (i, opt) in options.iter().enumerate() {
                 let oy = y + 140.0 + (i as f32) * 28.0;
                 let is_sel = i == *selected;
-                // Highlight selected option
                 if is_sel {
                     draw_rectangle(x + 16.0, oy - 18.0, w - 32.0, 26.0,
                         Color::new(0.3, 0.4, 0.8, 0.3));
@@ -2610,16 +2626,25 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 let prefix = if is_sel { ">" } else { " " };
                 draw_text(
                     &format!("{prefix} {}. {opt}", i + 1),
-                    x + 24.0,
-                    oy,
-                    20.0,
+                    x + 24.0, oy, 20.0,
                     if is_sel { YELLOW } else { WHITE },
                 );
             }
+            // Hint from companion (if available)
+            if *show_hint && !hint.is_empty() {
+                let hy = y + h - 60.0;
+                draw_rectangle(x + 16.0, hy - 4.0, w - 32.0, 36.0,
+                    Color::new(0.1, 0.2, 0.4, 0.9));
+                draw_text("HINT:", x + 24.0, hy + 14.0, 14.0, Color::new(0.5, 0.8, 1.0, 1.0));
+                draw_text(hint, x + 70.0, hy + 14.0, 14.0, WHITE);
+            }
+            let hint_label = if hint.is_empty() { "" } else { "  ·  H: hint" };
             draw_text(
-                &btn("press 1-4 to answer  ·  arrows to select, Enter to confirm",
-                     "D-pad to select, A to confirm"),
-                x + 16.0, y + h - 16.0, 14.0, GRAY,
+                &btn(
+                    &format!("arrows to select, Enter to confirm{hint_label}"),
+                    &format!("D-pad to select, A to confirm{hint_label}"),
+                ),
+                x + 16.0, y + h - 16.0, 13.0, GRAY,
             );
         }
         Overlay::AnswerFeedback {
@@ -2706,7 +2731,25 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
     }
 }
 
+/// Strip markdown artifacts and non-renderable characters from text.
+fn sanitize_text(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .replace("**", "")
+        .replace("##", "")
+        .replace("# ", "")
+        .replace('*', "")
+        .replace('`', "")
+        .replace("---", "")
+        .replace("- ", "  ")
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect()
+}
+
 fn wrap_text(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color) {
+    let text = sanitize_text(text);
     let mut line = String::new();
     let mut cy = y;
     let approx_char = font_size * 0.55;

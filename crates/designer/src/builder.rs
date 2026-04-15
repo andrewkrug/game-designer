@@ -178,7 +178,7 @@ fn remove_sprite_backgrounds(asset_dir: &Path) {
         if pct > 5 {
             // Erode the alpha edge by 3px to remove the halo left by
             // JPEG compression artifacts at the character boundary.
-            erode_alpha(&mut rgba, 3);
+            erode_alpha(&mut rgba, 5);
             // Feather: make remaining edge pixels semi-transparent for
             // a smoother blend against any background.
             feather_alpha_edge(&mut rgba);

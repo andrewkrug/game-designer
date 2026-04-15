@@ -96,8 +96,31 @@ Activity nodes open the activity overlay directly from the map — no side-scrol
   - `{"mode":"image", "image":"<asset_key>", "caption":"…"}` — displays an image full-screen *inside* the game. Use this for diagrams, maps, or reference illustrations. The `image` MUST be a key that exists in `assets.sprites` (typically a sprite you just generated via `generate_landscape` or a dedicated diagram via `generate_sprite`).
   - Always include a short `caption`.
 - **Do** — adds a quest to the player's quest log. The quest directs them to another location in the game (another level, or a different tile coordinate in the same level). Completing it (reaching the target) awards `reward_score`.
-- **Ask** — a multiple-choice quiz (2–4 options) OR true/false (use exactly `["True","False"]`). Pick one `correct` index. Provide a short `explanation` shown after answering. Award `reward_score` on correct answer.
+- **Ask** — a multiple-choice quiz (2–4 options) OR true/false (use exactly `["True","False"]`). Pick one `correct` index. Provide a short `explanation` shown after answering. Award `reward_score` on correct answer. Include a `hint` string that the companion character can reveal when the player presses H.
 - **Story** — paginated storytelling. A character sprite appears on screen beside a text panel. The player presses A/Enter to page through. Use for narrative intros, lore, character backstory, or multi-page explanations. Structure: `{"type":"story", "pages":["Page 1 text...", "Page 2 text..."], "character":"<sprite_asset_key>", "speaker":"Character Name"}`. The `character` field is optional (omit for narrator-only). Keep pages to 2–4 sentences each for readability.
+
+# Companion character
+
+Every game MUST have a `companion` object in the manifest. The companion is an NPC who accompanies the player throughout the game — providing exposition, hints during quizzes, and commentary during See activities.
+
+```json
+"companion": {
+  "name": "Brioche the Wise",
+  "sprite": "brioche_companion",
+  "greeting": "Welcome, brave sandwich! I'll be your guide on this adventure.",
+  "see_comments": {
+    "wine_history_see": "This article explains the rich history of French winemaking!",
+    "parisian_landmarks": "Look at that beautiful Parisian skyline!"
+  }
+}
+```
+
+- **name**: Display name shown in speech bubbles
+- **sprite**: Asset key for the companion's avatar (generate one via `generate_sprite`)
+- **greeting**: Shown at the start of the game
+- **see_comments**: Map of activity_id → commentary string. When a See/URL or See/Image activity opens, the companion's avatar + comment is displayed
+
+The companion also provides hints during Ask activities via the `hint` field on each Ask kind. The player presses H to reveal the hint.
 
 # MCP tool usage (critical)
 

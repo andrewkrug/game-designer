@@ -698,10 +698,10 @@ impl AudioBank {
         let key = slot.key(&m.sfx);
         let Some(k) = key else { return };
         if let Some(sound) = self.sfx.get(k) {
-            // Stop any active SFX so effects never overlap.
             if let Some((prev, _)) = self.active_sfx.take() {
                 stop_sound(&prev);
             }
+            info!("[audio] play_sfx '{}'", k);
             play_sound(
                 sound,
                 PlaySoundParams {
@@ -726,10 +726,10 @@ impl AudioBank {
     /// Stop ALL music tracks. Called on phase transitions to ensure nothing
     /// bleeds across load screens / game over / level changes.
     fn stop_all_music(&mut self) {
+        info!("[audio] stop_all_music (was: {:?})", self.now_playing);
         for s in self.music.values() {
             stop_sound(s);
         }
-        // Also stop any active SFX to prevent bleed.
         if let Some((ref snd, _)) = self.active_sfx.take() {
             stop_sound(snd);
         }
@@ -740,8 +740,7 @@ impl AudioBank {
         if self.now_playing.as_deref() == Some(key) {
             return;
         }
-        // Stop ALL music tracks first — not just the one we think is
-        // playing — to guarantee no overlapping loops.
+        info!("[audio] play_music '{}' (was: {:?})", key, self.now_playing);
         self.stop_all_music();
         self.now_playing = Some(key.to_string());
         if self.music_enabled {
@@ -753,6 +752,8 @@ impl AudioBank {
                         volume: 0.6,
                     },
                 );
+            } else {
+                warn!("[audio] music key '{}' not found in bank", key);
             }
         }
     }

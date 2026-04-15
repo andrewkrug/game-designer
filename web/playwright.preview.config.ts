@@ -6,7 +6,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: /preview-(live|diagnostic)\.spec\.ts/,
+  testMatch: /preview-(live|diagnostic)\.spec\.ts|sprite-transparency\.spec\.ts/,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

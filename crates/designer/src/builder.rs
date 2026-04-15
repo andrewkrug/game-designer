@@ -128,7 +128,7 @@ fn remove_sprite_backgrounds(asset_dir: &Path) {
         // (not a single global reference). This handles gradient backgrounds
         // where the color shifts across the image. We seed from edges and
         // propagate inward as long as adjacent pixels are similar.
-        let tolerance: i16 = 35;
+        let tolerance: i16 = 28;
 
         let mut visited = vec![false; (w * h) as usize];
         // Queue stores (x, y, reference_r, reference_g, reference_b)

@@ -948,42 +948,52 @@ pub async fn run() {
                 }
 
                 // Controls
-                let hint = btn(
-                    "Left/Right: select  ·  Tab: edit name  ·  Enter: start",
-                    "D-pad: select  ·  A: start",
-                );
+                let hint = if *typing {
+                    "Type your name  ·  Enter: done".to_string()
+                } else {
+                    btn(
+                        "Left/Right: select  ·  Tab/E: type name  ·  Enter: start",
+                        "D-pad: select  ·  A: start",
+                    )
+                };
                 draw_centered_text(&hint, vh() - 30.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.6));
 
                 // Input
                 if *typing {
-                    // Text input mode
-                    if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
+                    // Text input mode — use get_char_pressed() for proper
+                    // keyboard input on all platforms including WASM.
+                    if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Escape) {
+                        *typing = false;
+                    } else if is_key_pressed(KeyCode::Enter) {
                         *typing = false;
                     } else if is_key_pressed(KeyCode::Backspace) && !name.is_empty() {
                         name.pop();
                     } else {
-                        // Capture typed characters
-                        for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_".chars() {
-                            let kc = char_to_keycode(c);
-                            if let Some(k) = kc {
-                                if is_key_pressed(k) && name.len() < 20 {
-                                    name.push(c);
-                                }
+                        // get_char_pressed returns actual typed characters
+                        while let Some(c) = get_char_pressed() {
+                            if c.is_ascii_graphic() && name.len() < 20 {
+                                name.push(c);
+                            } else if c == ' ' && name.len() < 20 {
+                                name.push(' ');
                             }
                         }
                     }
                 } else {
-                    if is_key_pressed(KeyCode::Left) && *selected > 0 {
+                    // Character selection — Left/Right or D-pad
+                    if (is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A)) && *selected > 0 {
                         *selected -= 1;
                         *name = chars[*selected].name.clone();
                     }
-                    if is_key_pressed(KeyCode::Right) && *selected + 1 < count {
+                    if (is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D)) && *selected + 1 < count {
                         *selected += 1;
                         *name = chars[*selected].name.clone();
                     }
-                    if is_key_pressed(KeyCode::Tab) {
+                    // Tab or E to start typing name
+                    if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::E) {
                         *typing = true;
+                        name.clear(); // clear default name to type fresh
                     }
+                    // Enter/Space/A to start game
                     if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
                         // Apply selection
                         player_name = name.clone();
@@ -2886,20 +2896,31 @@ fn sanitize_text(text: &str) -> String {
         .replace("---", "")
         .replace("- ", "  ")
         .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
+        .filter(|c| {
+            // Keep only ASCII printable characters — macroquad's default
+            // font can't render emoji, CJK, or other multi-byte glyphs.
+            c.is_ascii_graphic() || *c == ' '
+        })
         .collect()
 }
 
 fn wrap_text(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color) {
+    wrap_text_max(text, x, y, max_w, font_size, color, 20);
+}
+
+fn wrap_text_max(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color, max_lines: usize) {
     let text = sanitize_text(text);
     let mut line = String::new();
     let mut cy = y;
     let approx_char = font_size * 0.55;
     let max_chars = ((max_w / approx_char) as usize).max(1);
+    let mut lines_drawn = 0;
     for word in text.split_whitespace() {
         if line.len() + word.len() + 1 > max_chars {
+            if lines_drawn >= max_lines { break; }
             draw_text(&line, x, cy, font_size, color);
             cy += font_size + 4.0;
+            lines_drawn += 1;
             line.clear();
         }
         if !line.is_empty() {
@@ -2907,7 +2928,7 @@ fn wrap_text(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Colo
         }
         line.push_str(word);
     }
-    if !line.is_empty() {
+    if !line.is_empty() && lines_drawn < max_lines {
         draw_text(&line, x, cy, font_size, color);
     }
 }

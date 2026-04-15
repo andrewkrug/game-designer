@@ -1755,14 +1755,20 @@ fn draw_centered_text(text: &str, y: f32, size: f32, color: Color) {
 }
 
 fn wrap_centered(text: &str, y_top: f32, max_w: f32, size: f32) {
+    let text = sanitize_text(text);
     let approx = size * 0.55;
     let max_chars = ((max_w / approx) as usize).max(1);
+    let line_h = size + 4.0;
+    let max_lines = ((vh() - y_top - 60.0) / line_h).max(1.0) as usize;
     let mut line = String::new();
     let mut cy = y_top;
+    let mut lines = 0;
     for word in text.split_whitespace() {
         if line.len() + word.len() + 1 > max_chars {
+            if lines >= max_lines { break; }
             draw_centered_text(&line, cy, size, Color::new(1.0, 1.0, 1.0, 0.9));
-            cy += size + 4.0;
+            cy += line_h;
+            lines += 1;
             line.clear();
         }
         if !line.is_empty() {
@@ -1770,7 +1776,7 @@ fn wrap_centered(text: &str, y_top: f32, max_w: f32, size: f32) {
         }
         line.push_str(word);
     }
-    if !line.is_empty() {
+    if !line.is_empty() && lines < max_lines {
         draw_centered_text(&line, cy, size, Color::new(1.0, 1.0, 1.0, 0.9));
     }
 }
@@ -2723,7 +2729,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                     RED,
                 );
             }
-            wrap_text(caption, x + 16.0, y + h - 40.0, w - 32.0, 16.0, WHITE);
+            wrap_text_in_box(caption, x + 16.0, y + h - 40.0, w - 32.0, 16.0, WHITE, y + h - 20.0);
             draw_text(&btn("[Enter] close", "[A] close"), x + 16.0, y + h - 16.0, 14.0, GRAY);
         }
         Overlay::Learn { title, body } => {
@@ -2737,7 +2743,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 22.0,
                 YELLOW,
             );
-            wrap_text(body, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
+            wrap_text_in_box(body, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE, y + h - 24.0);
             draw_text(&btn("[Enter] to close", "[A] to close"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
         Overlay::QuestAdded { title, description } => {
@@ -2751,7 +2757,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 20.0,
                 YELLOW,
             );
-            wrap_text(description, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE);
+            wrap_text_in_box(description, x + 16.0, y + 60.0, w - 32.0, 18.0, WHITE, y + h - 24.0);
             draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
         Overlay::Ask {
@@ -2767,7 +2773,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
             let (x, y) = ((vw() - w) * 0.5, (vh() - h) * 0.5);
             draw_panel(x, y, w, h);
             draw_text(&format!("ASK — {title}"), x + 16.0, y + 28.0, 22.0, YELLOW);
-            wrap_text(question, x + 16.0, y + 60.0, w - 32.0, 20.0, WHITE);
+            wrap_text_in_box(question, x + 16.0, y + 60.0, w - 32.0, 20.0, WHITE, y + 130.0);
             for (i, opt) in options.iter().enumerate() {
                 let oy = y + 140.0 + (i as f32) * 28.0;
                 let is_sel = i == *selected;
@@ -2812,7 +2818,7 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 ("NOT QUITE", RED)
             };
             draw_text(label, x + 16.0, y + 32.0, 26.0, color);
-            wrap_text(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE);
+            wrap_text_in_box(explanation, x + 16.0, y + 68.0, w - 32.0, 18.0, WHITE, y + h - 24.0);
             draw_text(&btn("[Enter] continue", "[A] continue"), x + 16.0, y + h - 16.0, 16.0, GRAY);
         }
         Overlay::Story {
@@ -2857,10 +2863,10 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
                 draw_text(speaker, text_x + 16.0, py + 24.0, 20.0, YELLOW);
             }
 
-            // Page text
+            // Page text — clamp to panel bounds
             if let Some(page) = pages.get(*current_page) {
                 let text_y = if speaker.is_empty() { py + 30.0 } else { py + 50.0 };
-                wrap_text(page, text_x + 16.0, text_y, pw - 32.0, 18.0, WHITE);
+                wrap_text_in_box(page, text_x + 16.0, text_y, pw - 32.0, 18.0, WHITE, py + ph - 40.0);
             }
 
             // Page indicator + controls
@@ -2926,7 +2932,20 @@ fn sanitize_text(text: &str) -> String {
 }
 
 fn wrap_text(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color) {
-    wrap_text_max(text, x, y, max_w, font_size, color, 20);
+    // Default: fill available space below y to bottom of viewport minus margin.
+    let avail_h = vh() - y - 40.0;
+    let line_h = font_size + 4.0;
+    let max_lines = ((avail_h / line_h) as usize).max(1);
+    wrap_text_max(text, x, y, max_w, font_size, color, max_lines);
+}
+
+/// Wrap text within a specific panel box. Computes max lines from the
+/// available height between text_y and panel bottom.
+fn wrap_text_in_box(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color, box_bottom: f32) {
+    let avail_h = (box_bottom - y - 4.0).max(0.0);
+    let line_h = font_size + 4.0;
+    let max_lines = ((avail_h / line_h) as usize).max(1);
+    wrap_text_max(text, x, y, max_w, font_size, color, max_lines);
 }
 
 fn wrap_text_max(text: &str, x: f32, y: f32, max_w: f32, font_size: f32, color: Color, max_lines: usize) {

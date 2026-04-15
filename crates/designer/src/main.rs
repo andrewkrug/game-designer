@@ -101,6 +101,10 @@ enum Command {
         #[arg(long)]
         no_open: bool,
     },
+    /// Quick rebuild: re-run the build pipeline on an existing dist/ without
+    /// regenerating assets. Applies JPEG→PNG conversion, background removal,
+    /// SFX trimming, and copies the latest runtime.wasm.
+    Rebuild,
     /// Interactive TUI chat REPL — iterate on game design via the terminal.
     Chat,
     /// Extract a game .tar.gz archive back into a runnable directory.
@@ -680,6 +684,23 @@ async fn main() -> Result<()> {
                 datadog: dd,
             })
             .await?;
+            return Ok(());
+        }
+        Some(Command::Rebuild) => {
+            let manifest_path = args.out.join("manifest.json");
+            if !manifest_path.exists() {
+                anyhow::bail!("no manifest.json in {} — run a generation first", args.out.display());
+            }
+            let bytes = std::fs::read(&manifest_path)?;
+            let manifest: game_manifest::GameManifest = serde_json::from_slice(&bytes)?;
+            builder::assemble(&args.out, &manifest)?;
+            // Save to library
+            let slug = if manifest.name.is_empty() { "untitled" } else { &manifest.name };
+            match library::save(slug, &manifest, &args.out, None::<&[String]>) {
+                Ok(p) => println!("Saved to library: {}", p.display()),
+                Err(e) => println!("Library save: {e}"),
+            }
+            println!("Rebuilt {}", args.out.display());
             return Ok(());
         }
         Some(Command::Chat) => {

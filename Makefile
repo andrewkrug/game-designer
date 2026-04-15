@@ -182,6 +182,15 @@ docker-run:
 		-v "$$PWD/$(OUT):/out" \
 		$(IMAGE) run --prompt $(PROMPT) --out /out
 
+# Quick rebuild: compile runtime + designer, re-run build pipeline on
+# existing dist/ assets (JPEG→PNG, bg removal, SFX trim), copy latest
+# runtime.wasm, save to library. No API calls.
+rebuild: build
+	$(DESIGNER) rebuild --out $(OUT)
+
+# Rebuild + play in one step
+replay: rebuild play
+
 # Play the built game directly from dist/ without the full designer server.
 # Spins up a lightweight Python HTTP server and opens the browser.
 play:

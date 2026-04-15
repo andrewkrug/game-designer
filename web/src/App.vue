@@ -9,9 +9,24 @@ import GameLibrary from './components/GameLibrary.vue';
 
 const chat = useChat();
 const chatCollapsed = ref(false);
+const rebuilding = ref(false);
 // Show the library landing until the creator picks a game or says skip.
 const showLibrary = ref(true);
 onMounted(() => chat.connect());
+
+async function rebuild() {
+  rebuilding.value = true;
+  try {
+    // Build dist/ (applies JPEG→PNG, bg removal, SFX trim, runtime copy)
+    const buildRes = await fetch('/api/build', { method: 'POST' });
+    if (!buildRes.ok) return;
+    chat.setBuilt(true);
+    // Save to library
+    await fetch('/api/library/save', { method: 'POST' });
+  } finally {
+    rebuilding.value = false;
+  }
+}
 
 async function launchPreview() {
   const res = await fetch('/api/preview/launch', { method: 'POST' });
@@ -54,6 +69,13 @@ async function saveToLibrary() {
       <button @click="showLibrary = true" title="Back to library">Library</button>
       <button @click="saveToLibrary" :disabled="!chat.manifest" title="Snapshot current game into library">
         Save
+      </button>
+      <button
+        :disabled="!chat.manifest || rebuilding"
+        @click="rebuild"
+        title="Quick rebuild: apply pipeline fixes (bg removal, SFX trim) + save to library"
+      >
+        {{ rebuilding ? 'Rebuilding...' : 'Rebuild' }}
       </button>
       <button :disabled="!chat.built" @click="launchPreview" title="Launch game in a new browser window">
         Preview

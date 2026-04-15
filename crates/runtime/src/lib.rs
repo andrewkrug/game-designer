@@ -1247,11 +1247,19 @@ pub async fn run() {
             } => {
                 let level = &manifest.mission.levels[*level_idx];
                 let elapsed = (get_time() - *started) as f32;
-                // Stop music on LoadScreen entry — only if something is playing.
-                if elapsed < 0.017 {
-                    if audio.now_playing.is_some() {
-                        audio.stop_all_music();
+                // Aggressively stop ALL audio for the first 0.5s of every load
+                // screen. This catches race conditions where play_sound from
+                // the previous phase hasn't committed to the audio context yet
+                // when stop_sound was called.
+                if elapsed < 0.5 {
+                    for s in audio.music.values() {
+                        stop_sound(s);
+                        set_sound_volume(s, 0.0);
                     }
+                    for s in audio.sfx.values() {
+                        stop_sound(s);
+                    }
+                    audio.now_playing = None;
                 }
                 let timing = &level.load_screen.timing;
                 let advance = match timing {

@@ -9,7 +9,7 @@ use game_manifest::{
     QuestLogEntry, SeeTarget, WorldMap,
 };
 use macroquad::audio::{
-    PlaySoundParams, Sound, load_sound, play_sound, stop_sound,
+    PlaySoundParams, Sound, load_sound, play_sound, set_sound_volume, stop_sound,
 };
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -702,7 +702,7 @@ impl AudioBank {
             if let Some((prev, _)) = self.active_sfx.take() {
                 stop_sound(&prev);
             }
-            // info!("[audio] play_sfx '{}'", k);
+            info!("[audio] play_sfx '{}'", k);
             play_sound(
                 sound,
                 PlaySoundParams {
@@ -727,10 +727,12 @@ impl AudioBank {
     /// Stop ALL music tracks. Called on phase transitions to ensure nothing
     /// bleeds across load screens / game over / level changes.
     fn stop_all_music(&mut self) {
-        // Debug: uncomment to trace audio in browser console
-        // info!("[audio] stop_all_music (was: {:?})", self.now_playing);
+        info!("[audio] stop_all_music (was: {:?})", self.now_playing);
+        // Stop EVERY music track — not just the tracked one — to catch
+        // any orphaned playback from race conditions.
         for s in self.music.values() {
             stop_sound(s);
+            set_sound_volume(s, 0.0);
         }
         if let Some((ref snd, _)) = self.active_sfx.take() {
             stop_sound(snd);
@@ -742,15 +744,17 @@ impl AudioBank {
         if self.now_playing.as_deref() == Some(key) {
             return;
         }
-        // info!("[audio] play_music '{}' (was: {:?})", key, self.now_playing);
-        if self.now_playing.is_some() {
-            // Only stop when switching — avoids redundant stop when
-            // nothing is playing (prevents killing a just-started track).
-            self.stop_all_music();
+        info!("[audio] play_music '{}' (was: {:?})", key, self.now_playing);
+        // Always stop ALL tracks before starting a new one — even if
+        // now_playing is None — to kill any orphaned playback.
+        for s in self.music.values() {
+            stop_sound(s);
+            set_sound_volume(s, 0.0);
         }
         self.now_playing = Some(key.to_string());
         if self.music_enabled {
             if let Some(s) = self.music.get(key) {
+                set_sound_volume(s, 0.6);
                 play_sound(
                     s,
                     PlaySoundParams {

@@ -1014,8 +1014,12 @@ pub async fn run() {
                 let world_map = manifest.world_map.as_ref().unwrap();
                 let ms = map_state.as_mut().unwrap();
 
-                if let Some(k) = world_map.music.as_deref() {
-                    audio.play_music(k);
+                // Play map music only if nothing is currently playing
+                // (avoids restarting the track every frame).
+                if audio.now_playing.is_none() {
+                    if let Some(k) = world_map.music.as_deref() {
+                        audio.play_music(k);
+                    }
                 }
 
                 // T key toggles testing mode (all nodes unlocked)
@@ -1880,12 +1884,13 @@ struct GameState {
     camera_x: f32,
     score: i32,
     on_ground: bool,
-    /// Set when the player is inside a trigger and can press E.
     nearby_activity: Option<String>,
     overlay: Overlay,
     quest_log: Vec<QuestLogEntry>,
     show_quest_log: bool,
     completed_activities: std::collections::HashSet<String>,
+    /// Invincibility timer — player can't take damage while > 0.
+    invincible_until: f64,
 }
 
 /// UI overlay state — only one overlay is active at a time.
@@ -1974,6 +1979,7 @@ impl GameState {
             quest_log: Vec::new(),
             show_quest_log: false,
             completed_activities: Default::default(),
+            invincible_until: 0.0,
         }
     }
 }
@@ -2098,6 +2104,8 @@ fn update(
     }
 
     // --- Enemy / hazard collisions ---
+    let now = get_time();
+    let invincible = now < s.invincible_until;
     let (px, py, pw, ph, pvy) = (s.player.x, s.player.y, s.player.w, s.player.h, s.player.vy);
     let mut got_hurt = false;
     let mut stomped_enemy = false;
@@ -2107,12 +2115,16 @@ fn update(
         }
         if aabb(px, py, pw, ph, e.x, e.y, e.w, e.h) {
             if pvy > 0.0 && py + ph - 8.0 < e.y {
+                // Stomp — always works even during invincibility.
                 e.alive = false;
                 stomped_enemy = true;
-            } else {
-                s.player.hp = s.player.hp.saturating_sub(1);
+            } else if !invincible {
+                // Take damage — subtract enemy's damage value.
+                let dmg = e.hp.max(1); // use enemy damage field
+                s.player.hp = s.player.hp.saturating_sub(dmg);
                 s.player.vx = -s.player.vx.signum() * 200.0;
                 s.player.vy = -300.0;
+                s.invincible_until = now + 1.5; // 1.5 seconds of i-frames
                 got_hurt = true;
             }
         }
@@ -2125,11 +2137,16 @@ fn update(
         s.player.vy = -350.0;
         audio.play_sfx(m, SfxSlot::EnemyDefeat);
     }
-    // Hazard tiles under player feet.
-    let ft = ((px + pw * 0.5) / tile) as i32;
-    let fy = ((py + ph - 1.0) / tile) as i32;
-    if is_hazard_tile(tile_at(level, ft, fy)) {
-        s.player.hp = 0;
+    // Hazard tiles under player feet — deal 1 damage, not instant death.
+    if !invincible {
+        let ft = ((px + pw * 0.5) / tile) as i32;
+        let fy = ((py + ph - 1.0) / tile) as i32;
+        if is_hazard_tile(tile_at(level, ft, fy)) {
+            s.player.hp = s.player.hp.saturating_sub(1);
+            s.player.vy = -300.0;
+            s.invincible_until = now + 1.5;
+            audio.play_sfx(m, SfxSlot::PlayerHurt);
+        }
     }
 
     // --- Death check ---
@@ -2543,6 +2560,7 @@ fn draw(
     let _ = m; // (reserved for HUD text using manifest.title)
 
     // Actors (triggers drawn first so the player renders above them)
+    let invincible_blink = get_time() < s.invincible_until && (get_time() * 10.0).sin() > 0.0;
     for a in s
         .triggers
         .iter()
@@ -2550,6 +2568,11 @@ fn draw(
         .chain(s.enemies.iter())
         .chain(std::iter::once(&s.player))
     {
+        // Skip drawing the player every other frame during invincibility (blink effect).
+        let is_player = std::ptr::eq(a, &s.player);
+        if is_player && invincible_blink {
+            continue;
+        }
         if let Some(tex) = sprites.get(&a.sprite) {
             draw_texture_ex(
                 tex,

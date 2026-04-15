@@ -1771,6 +1771,8 @@ enum Overlay {
         answered: Option<usize>,
         selected: usize,
         activity_id: String,
+        /// Cooldown timer to prevent D-pad rapid-fire navigation.
+        last_nav: f64,
     },
     QuestAdded {
         title: String,
@@ -2122,6 +2124,7 @@ fn trigger_activity(s: &mut GameState, act: &Activity) {
                 answered: None,
                 selected: 0,
                 activity_id: act.id.clone(),
+                last_nav: 0.0,
             };
         }
         ActivityKind::Story {
@@ -2205,13 +2208,17 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
             if answered.is_some() {
                 return;
             }
-            // D-pad / arrow key navigation
-            if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+            // D-pad / arrow key navigation with 200ms cooldown
+            let now = get_time();
+            let nav_cooldown = 0.2;
+            if (is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W)) && now - *last_nav > nav_cooldown {
                 *selected = if *selected == 0 { options.len() - 1 } else { *selected - 1 };
+                *last_nav = now;
                 audio.play_sfx(m, SfxSlot::UiConfirm);
             }
-            if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+            if (is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S)) && now - *last_nav > nav_cooldown {
                 *selected = (*selected + 1) % options.len();
+                *last_nav = now;
                 audio.play_sfx(m, SfxSlot::UiConfirm);
             }
             // Confirm selection with Enter/Space/A, or number keys 1-4

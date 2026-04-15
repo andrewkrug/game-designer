@@ -119,10 +119,15 @@
   window._gamepad_active = 0;
 
   // Listen for real keyboard presses to switch back to keyboard mode.
+  // Also prevent keyboard events from reaching the game when the browser overlay is active.
   window.addEventListener('keydown', function(e) {
-    if (!e.isTrusted) return; // ignore synthetic events from the gamepad bridge
+    if (!e.isTrusted) return;
     window._gamepad_active = 0;
-  });
+    // Block game input when browser overlay is open (except Escape to close it)
+    if (window.isGameBrowserOpen && window.isGameBrowserOpen() && e.key !== 'Escape') {
+      e.stopPropagation();
+    }
+  }, true); // capture phase to intercept before macroquad
 
   (function () {
     const canvas = document.getElementById('glcanvas');
@@ -189,6 +194,20 @@
     const prevBtn = {};
 
     function poll() {
+      // When the in-game browser overlay is active, don't send gamepad
+      // events to the game canvas — the browser poll handles its own input.
+      if (window.isGameBrowserOpen && window.isGameBrowserOpen()) {
+        // Release all held keys so the game doesn't see stale input
+        for (const id of held) {
+          const parts = id.split(':');
+          const e = new KeyboardEvent('keyup', { key: id, code: id, bubbles: true });
+          canvas.dispatchEvent(e);
+          window.dispatchEvent(e);
+        }
+        held.clear();
+        requestAnimationFrame(poll);
+        return;
+      }
       const pads = (navigator.getGamepads && navigator.getGamepads()) || [];
       const pad = Array.from(pads).find(Boolean);
       if (!pad) {

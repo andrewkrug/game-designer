@@ -1131,8 +1131,12 @@ pub async fn run() {
                     // --- Normal navigation ---
                     let neighbors = ms.neighbors(world_map);
                     let (cur_x, cur_y) = ms.node_positions[ms.current_node];
+
+                    // Score each neighbor by how well it matches the input direction.
+                    // Uses dot product but falls back to closest if no strong match.
                     let best_in_dir = |ddx: f32, ddy: f32| -> Option<usize> {
-                        neighbors
+                        // Primary: neighbors in the right general direction (dot > 0)
+                        let primary: Option<usize> = neighbors
                             .iter()
                             .copied()
                             .filter(|&n| {
@@ -1145,10 +1149,21 @@ pub async fn run() {
                                 let da = (ax - cur_x).powi(2) + (ay - cur_y).powi(2);
                                 let db = (bx - cur_x).powi(2) + (by - cur_y).powi(2);
                                 da.partial_cmp(&db).unwrap()
-                            })
+                            });
+                        // Fallback: if only 1 neighbor and primary missed, go there
+                        primary.or_else(|| {
+                            if neighbors.len() == 1 { Some(neighbors[0]) } else { None }
+                        })
                     };
 
-                    let target = if is_key_pressed(KeyCode::Left) {
+                    // Tab / shoulder buttons cycle through all neighbors
+                    let cycle = is_key_pressed(KeyCode::Tab)
+                        || is_key_pressed(KeyCode::R);
+
+                    let target = if cycle && !neighbors.is_empty() {
+                        // Cycle through neighbors in order
+                        Some(neighbors[0])
+                    } else if is_key_pressed(KeyCode::Left) {
                         best_in_dir(-1.0, 0.0)
                     } else if is_key_pressed(KeyCode::Right) {
                         best_in_dir(1.0, 0.0)

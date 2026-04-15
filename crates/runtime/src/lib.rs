@@ -370,6 +370,12 @@ fn open_url(url: &str) {
 /// Phases of a play session. Transitions are driven by gameplay events
 /// (reaching exit, dying) and load-screen timing.
 enum Phase {
+    /// Start screen — character selection and naming.
+    StartScreen {
+        selected: usize,
+        name: String,
+        typing: bool,
+    },
     /// Overworld map — player picks the next level.
     WorldMap,
     /// Pre-level: show the level's load screen for `timing`.
@@ -816,7 +822,16 @@ pub async fn run() {
     assert!(!manifest.mission.levels.is_empty(), "mission has no levels");
 
     let mut map_state = manifest.world_map.as_ref().map(WorldMapState::new);
-    let mut phase = if manifest.world_map.is_some() {
+    let mut player_name = String::new();
+
+    let mut phase = if !manifest.playable_characters.is_empty() {
+        let default_name = manifest.playable_characters[0].name.clone();
+        Phase::StartScreen {
+            selected: 0,
+            name: default_name,
+            typing: false,
+        }
+    } else if manifest.world_map.is_some() {
         Phase::WorldMap
     } else {
         Phase::LoadScreen {
@@ -879,6 +894,112 @@ pub async fn run() {
         }
 
         match &mut phase {
+            Phase::StartScreen { selected, name, typing } => {
+                clear_background(Color::new(0.05, 0.08, 0.15, 1.0));
+                set_virtual_camera();
+
+                let chars = &manifest.playable_characters;
+                let count = chars.len();
+
+                // Title
+                draw_centered_text(&manifest.title.to_uppercase(), 40.0, 32.0, GOLD);
+                draw_centered_text("Choose your character", 80.0, 18.0, WHITE);
+
+                // Character sprites in a row
+                let total_w = count as f32 * 90.0;
+                let start_x = (vw() - total_w) * 0.5;
+                for (i, ch) in chars.iter().enumerate() {
+                    let cx = start_x + i as f32 * 90.0 + 45.0;
+                    let cy = 170.0;
+                    let is_sel = i == *selected;
+
+                    // Selection highlight
+                    if is_sel {
+                        let pulse = (get_time() * 3.0).sin() as f32 * 0.2 + 0.8;
+                        draw_circle(cx, cy, 42.0, Color::new(1.0, 1.0, 0.2, pulse * 0.3));
+                    }
+
+                    // Sprite
+                    if let Some(tex) = sprites.get(&ch.sprite) {
+                        draw_texture_ex(tex, cx - 32.0, cy - 32.0, WHITE,
+                            DrawTextureParams { dest_size: Some(vec2(64.0, 64.0)), ..Default::default() });
+                    } else {
+                        draw_circle(cx, cy, 28.0, if is_sel { GOLD } else { WHITE });
+                    }
+                    // Name below
+                    let dim = measure_text(&ch.name, None, 14, 1.0);
+                    draw_text(&ch.name, cx - dim.width * 0.5, cy + 48.0, 14.0,
+                        if is_sel { YELLOW } else { GRAY });
+                }
+
+                // Name input
+                draw_centered_text("Your name:", vh() - 120.0, 16.0, WHITE);
+                let name_w = 200.0;
+                let name_x = (vw() - name_w) * 0.5;
+                let name_y = vh() - 95.0;
+                draw_rectangle(name_x, name_y, name_w, 28.0, Color::new(0.1, 0.12, 0.2, 1.0));
+                draw_rectangle_lines(name_x, name_y, name_w, 28.0, 2.0,
+                    if *typing { GOLD } else { GRAY });
+                draw_text(name, name_x + 8.0, name_y + 20.0, 20.0, WHITE);
+                if *typing {
+                    let cursor_x = name_x + 8.0 + measure_text(name, None, 20, 1.0).width;
+                    let blink = (get_time() * 2.0).sin() > 0.0;
+                    if blink { draw_text("|", cursor_x, name_y + 20.0, 20.0, GOLD); }
+                }
+
+                // Controls
+                let hint = btn(
+                    "Left/Right: select  ·  Tab: edit name  ·  Enter: start",
+                    "D-pad: select  ·  A: start",
+                );
+                draw_centered_text(&hint, vh() - 30.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.6));
+
+                // Input
+                if *typing {
+                    // Text input mode
+                    if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
+                        *typing = false;
+                    } else if is_key_pressed(KeyCode::Backspace) && !name.is_empty() {
+                        name.pop();
+                    } else {
+                        // Capture typed characters
+                        for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_".chars() {
+                            let kc = char_to_keycode(c);
+                            if let Some(k) = kc {
+                                if is_key_pressed(k) && name.len() < 20 {
+                                    name.push(c);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if is_key_pressed(KeyCode::Left) && *selected > 0 {
+                        *selected -= 1;
+                        *name = chars[*selected].name.clone();
+                    }
+                    if is_key_pressed(KeyCode::Right) && *selected + 1 < count {
+                        *selected += 1;
+                        *name = chars[*selected].name.clone();
+                    }
+                    if is_key_pressed(KeyCode::Tab) {
+                        *typing = true;
+                    }
+                    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                        // Apply selection
+                        player_name = name.clone();
+                        manifest.player.sprite = chars[*selected].sprite.clone();
+                        if manifest.world_map.is_some() {
+                            phase = Phase::WorldMap;
+                        } else {
+                            phase = Phase::LoadScreen {
+                                level_idx: 0,
+                                started: get_time(),
+                                assets_ready: true,
+                            };
+                        }
+                    }
+                }
+            }
             Phase::WorldMap => {
                 let world_map = manifest.world_map.as_ref().unwrap();
                 let ms = map_state.as_mut().unwrap();
@@ -2732,6 +2853,27 @@ fn draw_overlay(overlay: &Overlay, sprites: &HashMap<String, Texture2D>) {
 }
 
 /// Strip markdown artifacts and non-renderable characters from text.
+/// Map a character to its KeyCode for text input capture.
+fn char_to_keycode(c: char) -> Option<KeyCode> {
+    match c.to_ascii_lowercase() {
+        'a' => Some(KeyCode::A), 'b' => Some(KeyCode::B), 'c' => Some(KeyCode::C),
+        'd' => Some(KeyCode::D), 'e' => Some(KeyCode::E), 'f' => Some(KeyCode::F),
+        'g' => Some(KeyCode::G), 'h' => Some(KeyCode::H), 'i' => Some(KeyCode::I),
+        'j' => Some(KeyCode::J), 'k' => Some(KeyCode::K), 'l' => Some(KeyCode::L),
+        'm' => Some(KeyCode::M), 'n' => Some(KeyCode::N), 'o' => Some(KeyCode::O),
+        'p' => Some(KeyCode::P), 'q' => Some(KeyCode::Q), 'r' => Some(KeyCode::R),
+        's' => Some(KeyCode::S), 't' => Some(KeyCode::T), 'u' => Some(KeyCode::U),
+        'v' => Some(KeyCode::V), 'w' => Some(KeyCode::W), 'x' => Some(KeyCode::X),
+        'y' => Some(KeyCode::Y), 'z' => Some(KeyCode::Z),
+        '0' => Some(KeyCode::Key0), '1' => Some(KeyCode::Key1), '2' => Some(KeyCode::Key2),
+        '3' => Some(KeyCode::Key3), '4' => Some(KeyCode::Key4), '5' => Some(KeyCode::Key5),
+        '6' => Some(KeyCode::Key6), '7' => Some(KeyCode::Key7), '8' => Some(KeyCode::Key8),
+        '9' => Some(KeyCode::Key9),
+        ' ' => Some(KeyCode::Space),
+        _ => None,
+    }
+}
+
 fn sanitize_text(text: &str) -> String {
     text.replace("\r\n", " ")
         .replace('\r', " ")

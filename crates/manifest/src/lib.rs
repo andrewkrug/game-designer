@@ -36,6 +36,11 @@ pub struct GameManifest {
     /// Referenced from `Spawn::activity` by id.
     #[serde(default)]
     pub activities: Vec<Activity>,
+    /// Optional list of playable character choices shown at the start screen.
+    /// Each has a sprite and a default name. The player picks one and can
+    /// rename. If empty/absent, the game uses `player` directly.
+    #[serde(default)]
+    pub playable_characters: Vec<PlayableCharacter>,
     /// Optional companion character who provides exposition, hints, and
     /// commentary throughout the game.
     #[serde(default)]
@@ -147,6 +152,15 @@ pub struct Tooltip {
     /// uses this as a visual hint (border style).
     #[serde(default = "default_orientation")]
     pub orientation: String,
+}
+
+/// A character the player can choose at the start screen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayableCharacter {
+    /// Display name (the player can change this).
+    pub name: String,
+    /// Sprite asset key.
+    pub sprite: String,
 }
 
 /// A companion character who accompanies the player throughout the game,

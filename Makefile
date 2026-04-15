@@ -147,6 +147,11 @@ serve: web
 		--sprite-bin $(SPRITE_GENERATOR_BIN) \
 		--music-bin  $(MUSIC_GENERATOR_BIN)
 
+chat: designer
+	$(DESIGNER) chat --out $(OUT) \
+		--sprite-bin $(SPRITE_GENERATOR_BIN) \
+		--music-bin  $(MUSIC_GENERATOR_BIN)
+
 studio: serve
 
 test-web:

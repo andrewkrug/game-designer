@@ -101,6 +101,8 @@ enum Command {
         #[arg(long)]
         no_open: bool,
     },
+    /// Interactive TUI chat REPL — iterate on game design via the terminal.
+    Chat,
     /// Extract a game .tar.gz archive back into a runnable directory.
     Unpackage {
         /// Archive to extract.
@@ -440,6 +442,198 @@ impl tracing::field::Visit for StructuredVisitor {
     }
 }
 
+/// TUI chat REPL — interactive terminal session with the game designer agent.
+async fn run_chat_repl(mut session: agent::Session<'_>, out_dir: &std::path::Path) -> Result<()> {
+    use std::io::{BufRead, Write};
+    use tokio::sync::mpsc;
+
+    let (tx, mut rx) = mpsc::channel::<agent::AgentEvent>(64);
+
+    // Opening greeting turn.
+    println!("\n  \x1b[1;36mGame Designer Chat\x1b[0m");
+    println!("  Type a message and press Enter. Commands:");
+    println!("    \x1b[33m/build\x1b[0m    — assemble dist/");
+    println!("    \x1b[33m/preview\x1b[0m  — build & launch in browser");
+    println!("    \x1b[33m/save\x1b[0m     — save to library");
+    println!("    \x1b[33m/manifest\x1b[0m — show manifest JSON");
+    println!("    \x1b[33m/quit\x1b[0m     — exit");
+    println!();
+
+    // Run the greeting in background.
+    let tx2 = tx.clone();
+    let greeting = tokio::spawn(async move {
+        // We can't move session into the spawn, so we use a channel trick below.
+    });
+    drop(greeting);
+
+    // First turn: greeting
+    {
+        let tx_clone = tx.clone();
+        let manifest = session.run_streaming(&tx_clone).await?;
+        // Drain events
+        while let Ok(ev) = rx.try_recv() {
+            print_event(&ev);
+        }
+        if let Some(m) = manifest {
+            println!("\n  \x1b[32m[manifest updated: {} levels, {} sprites]\x1b[0m",
+                m.mission.levels.len(),
+                m.assets.sprites.len());
+        }
+    }
+
+    let stdin = std::io::stdin();
+    let mut current_manifest: Option<game_manifest::GameManifest> = None;
+
+    loop {
+        // Prompt
+        print!("\n\x1b[1;33myou>\x1b[0m ");
+        std::io::stdout().flush()?;
+
+        let mut line = String::new();
+        if stdin.lock().read_line(&mut line)? == 0 {
+            break; // EOF
+        }
+        let input = line.trim();
+        if input.is_empty() {
+            continue;
+        }
+
+        // Handle commands
+        match input {
+            "/quit" | "/exit" | "/q" => break,
+            "/build" => {
+                if let Some(ref m) = current_manifest {
+                    match builder::assemble(out_dir, m) {
+                        Ok(_) => println!("  \x1b[32mBuilt → {}\x1b[0m", out_dir.display()),
+                        Err(e) => println!("  \x1b[31mBuild error: {e}\x1b[0m"),
+                    }
+                } else {
+                    println!("  \x1b[31mNo manifest yet — keep chatting first.\x1b[0m");
+                }
+                continue;
+            }
+            "/preview" => {
+                if let Some(ref m) = current_manifest {
+                    let _ = builder::assemble(out_dir, m);
+                    println!("  \x1b[32mBuilt → {}\x1b[0m", out_dir.display());
+                    println!("  \x1b[36mLaunching browser on :8080…\x1b[0m");
+                    // Kill old, spawn python server, open browser
+                    let _ = std::process::Command::new("sh")
+                        .args(["-c", "lsof -ti :8080 | xargs kill 2>/dev/null"])
+                        .output();
+                    let od = out_dir.to_path_buf();
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new("python3")
+                            .args(["-m", "http.server", "8080"])
+                            .current_dir(&od)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    });
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let _ = std::process::Command::new("open")
+                        .arg("http://127.0.0.1:8080")
+                        .spawn();
+                } else {
+                    println!("  \x1b[31mNo manifest yet.\x1b[0m");
+                }
+                continue;
+            }
+            "/save" => {
+                if let Some(ref m) = current_manifest {
+                    let slug = if m.name.is_empty() { "untitled" } else { &m.name };
+                    match library::save(slug, m, out_dir, None::<&[String]>) {
+                        Ok(p) => println!("  \x1b[32mSaved to library: {}\x1b[0m", p.display()),
+                        Err(e) => println!("  \x1b[31mSave error: {e}\x1b[0m"),
+                    }
+                } else {
+                    println!("  \x1b[31mNo manifest yet.\x1b[0m");
+                }
+                continue;
+            }
+            "/manifest" | "/json" => {
+                if let Some(ref m) = current_manifest {
+                    println!("{}", serde_json::to_string_pretty(m).unwrap_or_default());
+                } else {
+                    println!("  \x1b[31mNo manifest yet.\x1b[0m");
+                }
+                continue;
+            }
+            _ if input.starts_with('/') => {
+                println!("  \x1b[31mUnknown command: {input}\x1b[0m");
+                continue;
+            }
+            _ => {}
+        }
+
+        // Send to agent and stream response.
+        let tx_clone = tx.clone();
+        let manifest = session.step_stream(input.to_string(), &tx_clone).await?;
+
+        // Drain and print events.
+        while let Ok(ev) = rx.try_recv() {
+            print_event(&ev);
+        }
+
+        if let Some(m) = manifest {
+            println!("\n  \x1b[32m[manifest updated: {} levels, {} enemies, {} sprites, {} audio]\x1b[0m",
+                m.mission.levels.len(),
+                m.enemies.len(),
+                m.assets.sprites.len(),
+                m.assets.audio.len());
+            current_manifest = Some(m);
+        }
+    }
+
+    // Final build if manifest exists.
+    if let Some(ref m) = current_manifest {
+        builder::assemble(out_dir, m)?;
+        println!("\n  \x1b[32mFinal build → {}\x1b[0m", out_dir.display());
+    }
+    println!("  \x1b[36mGoodbye!\x1b[0m");
+    Ok(())
+}
+
+fn print_event(ev: &agent::AgentEvent) {
+    use agent::AgentEvent::*;
+    match ev {
+        TurnStart => print!("\n\x1b[1;36mdesigner>\x1b[0m "),
+        AssistantText { text } => print!("{text}"),
+        Thinking { text } => {
+            if !text.is_empty() {
+                print!("\x1b[2m[thinking…]\x1b[0m ");
+            }
+        }
+        ToolUseStart { name, .. } => {
+            print!("\n  \x1b[33m⚙ {name}\x1b[0m ");
+        }
+        ToolUseResult { is_error, content, .. } => {
+            if *is_error {
+                print!("\x1b[31m✗\x1b[0m ");
+            } else {
+                // Extract filename if present.
+                if let Some(fname) = content.find(".png").or(content.find(".mp3")) {
+                    let start = content[..fname].rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').map(|i| i + 1).unwrap_or(0);
+                    let end = fname + 4;
+                    print!("\x1b[32m→ {}\x1b[0m ", &content[start..end]);
+                } else {
+                    print!("\x1b[32m✓\x1b[0m ");
+                }
+            }
+        }
+        ManifestUpdate { .. } => {
+            print!("\x1b[32m[manifest]\x1b[0m ");
+        }
+        Error { message } => {
+            println!("\n  \x1b[31mError: {message}\x1b[0m");
+        }
+        TurnEnd { .. } => {
+            println!();
+        }
+    }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = load_config();
@@ -486,6 +680,24 @@ async fn main() -> Result<()> {
                 datadog: dd,
             })
             .await?;
+            return Ok(());
+        }
+        Some(Command::Chat) => {
+            let api_key = resolve_api_key()?;
+            let asset_dir = args.out.join("assets");
+            std::fs::create_dir_all(&asset_dir)?;
+            let sprite = mcp_client::SpriteClient::spawn(&args.sprite_bin, &asset_dir).await?;
+            let music = mcp_client::MusicClient::spawn(&args.music_bin, &asset_dir).await?;
+            let session = agent::Session::new(agent::Config {
+                api_key,
+                prompt: "[chat mode] Greet the creator and ask what game they want to build.".into(),
+                thinking_budget: args.thinking_budget,
+                max_iterations: args.max_iterations,
+                sprite: &sprite,
+                music: &music,
+                asset_dir: &asset_dir,
+            });
+            run_chat_repl(session, &args.out).await?;
             return Ok(());
         }
         Some(Command::Run) | None => {}

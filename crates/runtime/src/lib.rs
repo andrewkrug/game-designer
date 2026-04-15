@@ -2137,8 +2137,12 @@ fn update(
             continue;
         }
         if aabb(px, py, pw, ph, e.x, e.y, e.w, e.h) {
-            if pvy > 0.0 && py + ph - 8.0 < e.y {
-                // Stomp — always works even during invincibility.
+            // Stomp: player is falling and their center is above the enemy's center.
+            // Hazard enemies (spikes) can't be stomped.
+            let player_center_y = py + ph * 0.5;
+            let enemy_center_y = e.y + e.h * 0.5;
+            let is_hazard = matches!(e.behavior, Behavior::Hazard);
+            if !is_hazard && pvy > 0.0 && player_center_y < enemy_center_y {
                 e.alive = false;
                 stomped_enemy = true;
             } else if !invincible {

@@ -262,6 +262,7 @@ fn bindings_path() -> Option<std::path::PathBuf> {
 enum InputDevice { Keyboard, Gamepad }
 
 static mut INPUT_DEVICE: InputDevice = InputDevice::Keyboard;
+static mut INVERT_Y: bool = false;
 
 fn detect_input_device() {
     let arrows = is_key_down(KeyCode::Left)
@@ -954,15 +955,21 @@ pub async fn run() {
                 }
 
                 // Controls
+                // Invert Y toggle
+                let invert_label = if unsafe { INVERT_Y } { "Invert Y: ON" } else { "Invert Y: OFF" };
+                draw_text(invert_label, vw() - 160.0, vh() - 60.0, 16.0,
+                    if unsafe { INVERT_Y } { YELLOW } else { GRAY });
+                draw_text("[I] toggle", vw() - 160.0, vh() - 42.0, 12.0, Color::new(1.0, 1.0, 1.0, 0.4));
+
                 let hint = if *typing {
                     "Type your name  ·  Enter: done".to_string()
                 } else {
                     btn(
-                        "Left/Right: select  ·  Tab/E: type name  ·  Enter: start",
-                        "D-pad: select  ·  A: start",
+                        "Left/Right: select  ·  Tab/E: type name  ·  I: invert Y  ·  Enter: start",
+                        "D-pad: select  ·  A: start  ·  I: invert Y",
                     )
                 };
-                draw_centered_text(&hint, vh() - 30.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.6));
+                draw_centered_text(&hint, vh() - 20.0, 12.0, Color::new(1.0, 1.0, 1.0, 0.6));
 
                 // Input
                 if *typing {
@@ -985,6 +992,10 @@ pub async fn run() {
                         }
                     }
                 } else {
+                    // Invert Y toggle
+                    if is_key_pressed(KeyCode::I) {
+                        unsafe { INVERT_Y = !INVERT_Y; }
+                    }
                     // Character selection — Left/Right or D-pad
                     if (is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A)) && *selected > 0 {
                         *selected -= 1;
@@ -1169,9 +1180,11 @@ pub async fn run() {
                     } else if is_key_pressed(KeyCode::Right) {
                         best_in_dir(1.0, 0.0)
                     } else if is_key_pressed(KeyCode::Up) {
-                        best_in_dir(0.0, -1.0)
+                        let dy = if unsafe { INVERT_Y } { 1.0 } else { -1.0 };
+                        best_in_dir(0.0, dy)
                     } else if is_key_pressed(KeyCode::Down) {
-                        best_in_dir(0.0, 1.0)
+                        let dy = if unsafe { INVERT_Y } { -1.0 } else { 1.0 };
+                        best_in_dir(0.0, dy)
                     } else {
                         None
                     };
@@ -2371,8 +2384,8 @@ fn update_overlay(s: &mut GameState, m: &GameManifest, audio: &mut AudioBank) {
             }
         }
         Overlay::Paused { selected } => {
-            let nav_up = is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W);
-            let nav_down = is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S);
+            let nav_up = nav_up_pressed();
+            let nav_down = nav_down_pressed();
             if nav_up && *selected > 0 { *selected -= 1; }
             if nav_down && *selected < 1 { *selected += 1; }
             let confirm = is_key_pressed(KeyCode::Enter)
@@ -3018,6 +3031,23 @@ fn char_to_keycode(c: char) -> Option<KeyCode> {
         '9' => Some(KeyCode::Key9),
         ' ' => Some(KeyCode::Space),
         _ => None,
+    }
+}
+
+/// Check if "up" is pressed, respecting Y inversion preference.
+fn nav_up_pressed() -> bool {
+    if unsafe { INVERT_Y } {
+        is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S)
+    } else {
+        is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W)
+    }
+}
+
+fn nav_down_pressed() -> bool {
+    if unsafe { INVERT_Y } {
+        is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W)
+    } else {
+        is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S)
     }
 }
 

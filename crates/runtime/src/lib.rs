@@ -1271,9 +1271,16 @@ pub async fn run() {
                 }
             }
             Phase::Playing { level_idx } => {
-                // Pause check
+                // Pause check — skip update this frame so the overlay
+                // handler doesn't immediately see the same Escape press.
                 if bindings.is_pressed(Action::Pause) && matches!(state.overlay, Overlay::None) {
                     state.overlay = Overlay::Paused { selected: 0 };
+                    // Draw the current frame frozen, then continue next frame
+                    let level = &manifest.mission.levels[*level_idx];
+                    let bg = level_bg_color(&manifest, level);
+                    let bg_img = level.background_image.as_deref().and_then(|k| sprites.get(k));
+                    draw(&state, &manifest, level, &sprites, bg, bg_img, tile);
+                    continue; // skip to next frame — overlay will handle input next frame
                 }
                 let level = &manifest.mission.levels[*level_idx];
                 let bg = level_bg_color(&manifest, level);
@@ -1423,10 +1430,21 @@ pub async fn run() {
         }
         // Handle "Return to Map" from pause menu (outside match to avoid borrow conflict)
         if let Overlay::Paused { selected } = &state.overlay {
-            if *selected == 1 && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space)) {
+            let confirm = is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::Space)
+                || is_key_pressed(KeyCode::A);
+            if *selected == 1 && confirm {
                 state.overlay = Overlay::None;
+                audio.stop_all_music();
                 if manifest.world_map.is_some() {
                     phase = Phase::WorldMap;
+                } else {
+                    // Linear mode: restart from level 0
+                    phase = Phase::LoadScreen {
+                        level_idx: 0,
+                        started: get_time(),
+                        assets_ready: true,
+                    };
                 }
             }
         }
